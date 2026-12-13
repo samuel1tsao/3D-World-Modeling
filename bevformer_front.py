@@ -13,6 +13,7 @@ from sensor_frames import record_transform, sensor_record, transform_points
 
 
 def front_camera_geometry(dataset, sample):
+    # Find where the car was when each sensor recorded its data.
     camera = sensor_record(dataset, sample, "CAM_FRONT")
     lidar = sensor_record(dataset, sample, "LIDAR_TOP")
     camera_cal = dataset.get("calibrated_sensor", camera["calibrated_sensor_token"])
@@ -20,12 +21,14 @@ def front_camera_geometry(dataset, sample):
     camera_pose = dataset.get("ego_pose", camera["ego_pose_token"])
     lidar_pose = dataset.get("ego_pose", lidar["ego_pose_token"])
 
+    # Line up the predicted boxes with the car's position when the photo was taken.
     lidar_to_rig = (np.linalg.inv(record_transform(camera_pose))
                     @ record_transform(lidar_pose) @ record_transform(lidar_cal))
     intrinsics = np.eye(4)
     intrinsics[:3, :3] = camera_cal["camera_intrinsic"]
     lidar_to_image = intrinsics @ np.linalg.inv(record_transform(camera_cal)) @ lidar_to_rig
 
+    # Fill in the car's position and direction using the dataset.
     can_bus = np.zeros(18)
     rotation = Quaternion(lidar_pose["rotation"])
     forward = rotation.rotate([1, 0, 0])
@@ -53,6 +56,7 @@ def run_front_bevformer(dataset, sample, checkout, checkpoint):
         SpatialCrossAttention,
     )
 
+    # Load the saved six-camera model first, then set it up to use one camera.
     config = Config.fromfile(str(checkout / "projects/configs/bevformer/bevformer_tiny.py"))
     config.model.pretrained = None
     config.model.train_cfg = None
@@ -60,10 +64,11 @@ def run_front_bevformer(dataset, sample, checkout, checkpoint):
     model = build_model(config.model, test_cfg=config.get("test_cfg"))
     load_checkpoint(model, str(checkpoint), map_location="cpu", strict=True)
 
-    # The official nuScenes converter puts CAM_FRONT at embedding index zero.
+    # The front camera is first in the saved model, so keep the settings at index zero.
     transformer = model.pts_bbox_head.transformer
     transformer.cams_embeds = torch.nn.Parameter(transformer.cams_embeds[:1].detach().clone())
     transformer.num_cams = 1
+    # Tell each part that reads camera data to expect just one image.
     for module in transformer.encoder.modules():
         if isinstance(module, SpatialCrossAttention):
             module.num_cams = 1
@@ -73,6 +78,7 @@ def run_front_bevformer(dataset, sample, checkout, checkpoint):
     image_path = Path(dataset.get_sample_data_path(camera["token"]))
     if not image_path.is_file():
         raise FileNotFoundError(image_path)
+    # Prepare the photo the same way it was prepared when the model learned.
     box_type, box_mode = get_box_type("LiDAR")
     example = Compose(config.test_pipeline)(dict(
         img_filename=[str(image_path)],
@@ -83,13 +89,13 @@ def run_front_bevformer(dataset, sample, checkout, checkpoint):
         box_mode_3d=box_mode,
         img_fields=[],
     ))
-    # Upstream extract_img_feat squeezes every singleton dimension of a 5D
-    # batch. Pass NCHW directly to retain the one-image batch dimension.
+    # Pass the photo as a batch of one so the model doesn't drop the image-count axis.
     image = example["img"][0].data.cuda()
     metadata = example["img_metas"][0].data
     with torch.no_grad():
         result = model(return_loss=False, img=[image], img_metas=[[metadata]])[0]["pts_bbox"]
 
+    # Save boxes whose centers are inside the photo and line them up with the other sensors.
     predictions = []
     boxes = result["boxes_3d"]
     if len(boxes):

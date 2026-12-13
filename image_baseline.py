@@ -21,10 +21,12 @@ class ImageDetection:
 
 
 def run_image_baseline(frame: SensorFrame, detector, depth_processor, depth_model):
+    # Convert the photo to the format both models expect.
     image = Image.fromarray(frame.image_rgb)
     inputs = depth_processor(images=image, return_tensors="pt").to(depth_model.device)
     with torch.inference_mode():
         outputs = depth_model(**inputs)
+    # Resize the distance estimates to match the photo so they line up with the boxes.
     depth_map = depth_processor.post_process_depth_estimation(
         outputs, target_sizes=[frame.image_rgb.shape[:2]],
     )[0]["predicted_depth"].cpu().numpy()
@@ -33,7 +35,7 @@ def run_image_baseline(frame: SensorFrame, detector, depth_processor, depth_mode
     height, width = depth_map.shape
     detections = []
     for left, top, right, bottom, confidence, category_id in result.boxes.data.cpu().tolist():
-        # Use the central half of the box to reduce the influence of background pixels.
+        # Use the middle of each box to pick up less of the background.
         x_margin = (right - left) / 4
         y_margin = (bottom - top) / 4
         x_start = max(0, floor(left + x_margin))
@@ -41,6 +43,7 @@ def run_image_baseline(frame: SensorFrame, detector, depth_processor, depth_mode
         y_start = max(0, floor(top + y_margin))
         y_end = min(height, ceil(bottom - y_margin))
         depth_region = depth_map[y_start:y_end, x_start:x_end]
+        # Use the middle estimate so a few unusually near or far pixels have less effect.
         detections.append(ImageDetection(
             box_xyxy=(left, top, right, bottom),
             category=result.names[int(category_id)],

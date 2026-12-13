@@ -86,17 +86,19 @@ def read_sensor_frame(dataset, scene, frame):
     radar = sensor_record(dataset, sample, "RADAR_FRONT")
     lidar = sensor_record(dataset, sample, "LIDAR_TOP")
     camera_calibration = dataset.get("calibrated_sensor", camera["calibrated_sensor_token"])
+    # Use where the car was when the photo was taken as the reference for all sensors.
     global_to_rig = np.linalg.inv(record_transform(dataset.get("ego_pose", camera["ego_pose_token"])))
 
     radar_points = RadarPointCloud.from_file(dataset.get_sample_data_path(radar["token"])).points
     lidar_points = LidarPointCloud.from_file(dataset.get_sample_data_path(lidar["token"])).points
     sensor_to_rig = {}
     for name, record in (("radar", radar), ("lidar", lidar)):
+        # Account for where the car was when each sensor recorded its points.
         sensor_to_ego = record_transform(dataset.get("calibrated_sensor", record["calibrated_sensor_token"]))
         ego_to_global = record_transform(dataset.get("ego_pose", record["ego_pose_token"]))
         sensor_to_rig[name] = global_to_rig @ ego_to_global @ sensor_to_ego
 
-    # nuScenes provides ego-motion-compensated radar velocity in the sensor XY plane.
+    # The radar speeds already account for the car's movement and cover two directions.
     radar_velocity = np.column_stack((radar_points[8:10].T, np.zeros(radar_points.shape[1])))
     with Image.open(dataset.get_sample_data_path(camera["token"])) as image:
         image_rgb = np.asarray(image.convert("RGB"))
@@ -148,6 +150,7 @@ def read_frame_annotations(dataset, scene, frame):
 
 
 def project_points(points_xyz_m, frame):
+    # Find where each 3D point would appear in the photo.
     camera_points = transform_points(points_xyz_m, frame.rig_to_camera)
     depth_m = camera_points[:, 2]
     homogeneous_pixels = camera_points @ frame.camera_intrinsics.T
@@ -184,7 +187,7 @@ def display_sensor_frame(frame):
     return figure
 
 
-# Box.corners() orders each face as a loop and pairs corresponding corners.
+# Connect the corners around each end of the box, then join the two ends.
 BOX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6),
              (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
 

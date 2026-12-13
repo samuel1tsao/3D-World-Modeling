@@ -1,0 +1,14 @@
+# Datasets and generated exports
+data/
+exports/
+runs/
+*.pt
+
+# Python / Jupyter
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store

@@ -14,15 +14,36 @@ _BOX_EDGES = np.asarray(Box3D.EDGES)
 
 
 class MatplotlibDrawingBackend:
-    """Draw a scene into a new Matplotlib figure on every begin call.
+    """Draw a scene into a Matplotlib 3D axis.
 
-    With an explicit POV, position and direction set the framing center.
-    Matplotlib controls the perspective eye distance internally.
+    Pass an existing `axis` to redraw frames in place (e.g. frame-by-frame playback).
+    With an explicit POV, position and direction set the framing center when `limits`
+    are not fixed. Matplotlib controls the perspective eye distance internally.
     """
 
+    def __init__(
+        self,
+        axis: Axes3D | None = None,
+        *,
+        limits: tuple[tuple[float, float], tuple[float, float], tuple[float, float]] | None = None,
+        preserve_view: bool = False,
+    ) -> None:
+        self._external_axis = axis
+        self._limits = None if limits is None else np.asarray(limits, dtype=float)
+        self._preserve_view = preserve_view
+        self._has_drawn = False
+
     def begin(self, *, title: str, pov: Pose | None = None) -> None:
-        figure = plt.figure(figsize=(10, 7), layout="constrained")
-        self._axis = figure.add_subplot(projection="3d", proj_type="persp" if pov else "ortho")
+        self._saved_view = None
+        if self._external_axis is None:
+            figure = plt.figure(figsize=(10, 7), layout="constrained")
+            self._axis = figure.add_subplot(projection="3d", proj_type="persp" if pov else "ortho")
+        else:
+            self._axis = self._external_axis
+            if self._preserve_view and self._has_drawn:
+                self._saved_view = (self._axis.elev, self._axis.azim, self._axis.roll)
+            self._axis.cla()
+            self._axis.set_proj_type("persp" if pov else "ortho")
         self._title = title
         self._pov = pov
         self._palette = plt.get_cmap("tab10").colors
@@ -67,16 +88,21 @@ class MatplotlibDrawingBackend:
     def finish(self) -> tuple[Figure, Axes3D]:
         axis = self._axis
         pov = self._pov
-        xyz = np.concatenate(self._plotted) if self._plotted else np.array([[-1, -1, -1], [1, 1, 1]])
-        low, high = xyz.min(axis=0), xyz.max(axis=0)
-        pad = np.maximum((high - low) * 0.06, 0.5) if self._plotted else np.zeros(3)
-        low, high = low - pad, high + pad
+        if self._limits is not None:
+            low, high = self._limits[:, 0].copy(), self._limits[:, 1].copy()
+        else:
+            xyz = np.concatenate(self._plotted) if self._plotted else np.array([[-1, -1, -1], [1, 1, 1]])
+            low, high = xyz.min(axis=0), xyz.max(axis=0)
+            pad = np.maximum((high - low) * 0.06, 0.5) if self._plotted else np.zeros(3)
+            low, high = low - pad, high + pad
+
         elevation, azimuth, roll = 23, -63, 0
         if pov is not None:
-            radius = np.linalg.norm(high - low) / 2
-            center = pov.position_m + pov.direction * radius
-            half_extent = np.maximum(center - low, high - center)
-            low, high = center - half_extent, center + half_extent
+            if self._limits is None:
+                radius = np.linalg.norm(high - low) / 2
+                center = pov.position_m + pov.direction * radius
+                half_extent = np.maximum(center - low, high - center)
+                low, high = center - half_extent, center + half_extent
 
             outward = -pov.direction
             horizontal = np.hypot(outward[0], outward[1])
@@ -86,6 +112,9 @@ class MatplotlibDrawingBackend:
             right = np.array([-np.sin(azimuth_radians), np.cos(azimuth_radians), 0])
             reference_up = np.cross(outward, right)
             roll = np.degrees(np.arctan2(np.dot(pov.up, right), np.dot(pov.up, reference_up)))
+
+        if self._saved_view is not None:
+            elevation, azimuth, roll = self._saved_view
 
         axis.set(xlim=(low[0], high[0]), ylim=(low[1], high[1]), zlim=(low[2], high[2]),
                  xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)", title=self._title)
@@ -99,5 +128,7 @@ class MatplotlibDrawingBackend:
             if label and label not in legend:
                 legend[label], = axis.plot([], [], [], color=color, lw=1.8)
         if legend:
-            axis.legend(legend.values(), legend.keys(), loc="upper left")
+            axis.legend(legend.values(), legend.keys(), loc="upper left", fontsize=8)
+
+        self._has_drawn = True
         return axis.get_figure(), axis

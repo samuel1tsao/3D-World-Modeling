@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 
-from .geometry import Box3D, Camera, PointCloud
+from .box import Box3D
+from .camera import Camera
+from .point_cloud import PointCloud
 
 
 @dataclass(frozen=True)

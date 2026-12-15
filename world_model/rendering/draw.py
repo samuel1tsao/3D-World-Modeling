@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import TypeVar
 
-from world_model import Pose, Scene
+from world_model.geometry import Pose, Scene
 
 from .interface import BoxStyle, CameraStyle, DrawingBackend, PointStyle
 

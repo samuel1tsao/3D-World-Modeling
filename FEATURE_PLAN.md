@@ -2,7 +2,7 @@
 
 Use nuScenes as the first data source for a generic 3D object pipeline. The plan has four independently usable features. Both lookups use the same recording and frame identity, so a viewer or model pipeline can join sensor data and annotations when needed.
 
-Create a new notebook, `sensor_frame_exploration.ipynb`, with one section for each feature below. The notebook is the interactive entry point for the reusable Python functions. Keep `nuscenes_front_exploration.ipynb` as the reference for checking projections.
+Create a new notebook, [`sensor_frame_exploration.ipynb`](notebooks/sensor_frame_exploration.ipynb), with one section for each feature below. The notebook is the interactive entry point for the reusable Python functions. Keep [`nuscenes_front_exploration.ipynb`](notebooks/nuscenes_front_exploration.ipynb) as the reference for checking projections.
 
 ## 1. Read core sensor data from nuScenes
 

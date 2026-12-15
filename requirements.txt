@@ -1,0 +1,29 @@
+# Core dependencies for nuScenes exploration and the 3D camera baseline
+# Recommended Python version: 3.11
+#
+# Install from scratch:
+#   pip install -r requirements.txt
+#
+# For NVIDIA CUDA acceleration on Windows/Linux, install CUDA-enabled PyTorch first
+# (e.g. https://pytorch.org/get-started/locally/), then run pip install -r requirements.txt:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+#   pip install -r requirements.txt
+
+# nuScenes dataset & geometry (nuscenes-devkit requires NumPy 1.x; OpenCV <4.12 stays compatible)
+nuscenes-devkit>=1.2.0
+numpy>=1.24,<2
+opencv-python<4.12
+opencv-python-headless<4.12
+pyquaternion>=0.9.9
+matplotlib>=3.8
+pillow>=10.0
+
+# Pretrained image baseline (YOLO11n + Depth Anything V2 Small)
+torch>=2.1
+torchvision>=0.16
+transformers>=4.45.0
+ultralytics>=8.3.0
+
+# Jupyter notebook environment
+jupyterlab>=4.0
+ipykernel>=6.29

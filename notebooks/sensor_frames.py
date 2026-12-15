@@ -5,12 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from numbers import Integral
 
-import matplotlib.pyplot as plt
 import numpy as np
 from nuscenes.utils.data_classes import Box, LidarPointCloud, RadarPointCloud
 from nuscenes.utils.geometry_utils import transform_matrix
 from PIL import Image
 from pyquaternion import Quaternion
+
 
 
 @dataclass
@@ -160,85 +160,3 @@ def project_points(points_xyz_m, frame):
     return pixels, depth_m
 
 
-def display_sensor_frame(frame):
-    figure, axes = plt.subplots(2, 2, figsize=(13, 8), layout="constrained")
-    image_axis, radar_axis, lidar_axis, rig_axis = axes.flat
-    for axis in (image_axis, radar_axis, lidar_axis):
-        axis.imshow(frame.image_rgb)
-        axis.set_axis_off()
-    image_axis.set_title("Camera")
-    height, width = frame.image_rgb.shape[:2]
-
-    for name, points, axis, color in (
-        ("radar", frame.radar_points_xyz_m, radar_axis, "tab:orange"),
-        ("lidar", frame.lidar_points_xyz_m, lidar_axis, "tab:blue"),
-    ):
-        pixels, depth_m = project_points(points, frame)
-        pixel_x, pixel_y = pixels.T
-        inside = (0 <= pixel_x) & (pixel_x < width) & (0 <= pixel_y) & (pixel_y < height)
-        overlay = axis.scatter(pixel_x[inside], pixel_y[inside], c=depth_m[inside], s=5, cmap="viridis")
-        if inside.any():
-            figure.colorbar(overlay, ax=axis, label="Camera depth (m)")
-        offset_us = frame.capture_timestamps_us[name] - frame.capture_timestamps_us["camera"]
-        axis.set_title(f"{name.title()} ({offset_us / 1000:+.1f} ms)")
-        rig_axis.scatter(points[:, 0], points[:, 1], s=2, color=color, label=name)
-    rig_axis.set(title="Top-down sensor points", xlabel="Rig X (m)", ylabel="Rig Y (m)", aspect="equal")
-    rig_axis.legend()
-    return figure
-
-
-# Connect the corners around each end of the box, then join the two ends.
-BOX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6),
-             (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
-
-
-def display_frame_annotations(annotations, sensor_frame=None):
-    if sensor_frame is not None and annotations.frame_id != sensor_frame.frame_id:
-        raise ValueError("Sensor frame and annotations have different frame IDs")
-
-    panel_count = 3 if sensor_frame is not None else 2
-    table_height = max(6, 0.18 * (len(annotations.objects or []) + 1))
-    figure, axes = plt.subplots(
-        1, panel_count, figsize=(6 * panel_count, table_height), layout="constrained",
-    )
-    table_axis, rig_axis = axes[:2]
-    table_axis.set_axis_off()
-    rig_axis.set(title="Top-down 3D boxes", xlabel="Rig X (m)", ylabel="Rig Y (m)", aspect="equal")
-    if sensor_frame is not None:
-        camera_axis = axes[2]
-        camera_axis.imshow(sensor_frame.image_rgb)
-        camera_axis.set_axis_off()
-        height, width = sensor_frame.image_rgb.shape[:2]
-        camera_axis.set(title="Projected 3D boxes", xlim=(0, width), ylim=(height, 0))
-
-    if not annotations.objects:
-        status = "Annotations unavailable" if annotations.objects is None else "No annotated objects"
-        table_axis.set_title(status)
-        return figure
-
-    rows = []
-    for item in annotations.objects:
-        global_position = ", ".join(f"{coordinate:.1f}" for coordinate in item.global_position_m)
-        rows.append([item.category, f"{item.camera_distance_m:.1f}", global_position])
-        for edge in BOX_EDGES:
-            segment = item.rig_corners_m[list(edge)]
-            rig_axis.plot(segment[:, 0], segment[:, 1], color="tab:blue")
-        if sensor_frame is not None:
-            pixels, _ = project_points(item.rig_corners_m, sensor_frame)
-            inside = (0 <= pixels[:, 0]) & (pixels[:, 0] < width)
-            inside &= (0 <= pixels[:, 1]) & (pixels[:, 1] < height)
-            for edge in BOX_EDGES:
-                segment = pixels[list(edge)]
-                if np.isfinite(segment).all():
-                    camera_axis.plot(*segment.T, color="cyan", linewidth=1)
-            if inside.any():
-                camera_axis.text(*pixels[inside][0], f"{item.category} {item.camera_distance_m:.1f} m",
-                                 color="white", fontsize=7, clip_on=True)
-
-    table = table_axis.table(
-        cellText=rows, colLabels=["Source class", "Range (m)", "Global XYZ (m)"],
-        colWidths=[0.47, 0.15, 0.38], loc="center",
-    )
-    table.auto_set_font_size(False)
-    table.set_fontsize(7)
-    return figure

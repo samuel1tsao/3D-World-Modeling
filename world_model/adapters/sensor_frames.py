@@ -24,6 +24,8 @@ class SensorFrame:
     lidar_points_xyz_m: np.ndarray
     lidar_intensity: np.ndarray | None = None
     radar_velocity_xyz_mps: np.ndarray | None = None
+    sensor_to_rig: dict[str, np.ndarray] | None = None
+    calibration_version: str | None = None
 
 
 @dataclass

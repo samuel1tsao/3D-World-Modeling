@@ -1,4 +1,5 @@
 """Matplotlib controls for viewing a sequence of 3D scenes."""
+import queue
 
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, Slider
@@ -37,13 +38,14 @@ NUSCENES_CAMERA_STYLES = {
 class SceneViewer:
     """Display scenes supplied by a callback and provide playback controls."""
 
-    def __init__(self, get_scene, total_frames, start_frame=0, max_range_m=45.0, fps=2.0):
+    def __init__(self, playback, total_frames, start_frame=0, max_range_m=45.0, fps=2.0):
         if not 0 <= start_frame < total_frames:
             raise IndexError(f"Frame {start_frame} is outside 0..{total_frames - 1}")
-        self.get_scene = get_scene
+        self.playback = playback
         self.total_frames = total_frames
         self.frame = start_frame
         self.playing = False
+        self.displayed_frame = None
         self.updating_slider = False
         span = max_range_m if max_range_m is not None else 60.0
         self.pov = Pose([-span * 0.7, -span * 0.35, span * 0.45], [span * 0.7, span * 0.35, -span * 0.35])
@@ -57,11 +59,15 @@ class SceneViewer:
         self.next_btn = Button(self.fig.add_axes([0.59, 0.015, 0.10, 0.038]), "Next >")
         self.timer = self.fig.canvas.new_timer(interval=max(50, int(1000 / max(fps, 0.1))))
         self.timer.add_callback(self.on_timer)
+        self.scene_timer = self.fig.canvas.new_timer(interval=50)
+        self.scene_timer.add_callback(self.display_completed_scenes)
+        self.scene_timer.start()
         self.slider.on_changed(self.on_slider)
         self.prev_btn.on_clicked(lambda event: self.render_frame(self.frame - 1))
         self.next_btn.on_clicked(lambda event: self.render_frame(self.frame + 1))
         self.play_btn.on_clicked(self.toggle_play)
         self.fig.canvas.mpl_connect("key_press_event", self.on_key)
+        self.fig.canvas.mpl_connect("close_event", self.on_close)
         self.fig.text(0.5, 0.965, "Left / Right: step frame   |   Space: play / pause   |   Drag: orbit 3D view", ha="center", fontsize=8.5, color="#555555")
         # Keep the callbacks and widgets alive while the figure is open.
         self.fig._viewer = self
@@ -69,9 +75,7 @@ class SceneViewer:
 
     def render_frame(self, index):
         self.frame = int(index) % self.total_frames
-        scene = self.get_scene(self.frame)
-        draw_scene(scene, self.backend, pov=self.pov, box_styles=NUSCENES_BOX_STYLES,
-                   point_styles=NUSCENES_POINT_STYLES, camera_styles=NUSCENES_CAMERA_STYLES)
+        self.playback.request_frame(self.frame)
         if int(self.slider.val) != self.frame:
             self.updating_slider = True
             try:
@@ -80,9 +84,32 @@ class SceneViewer:
                 self.updating_slider = False
         self.fig.canvas.draw_idle()
 
+    def display_completed_scenes(self):
+        while True:
+            try:
+                index, scene, error = self.playback.results.get_nowait()
+            except queue.Empty:
+                return
+            if error:
+                self.playing = False
+                self.timer.stop()
+                self.play_btn.label.set_text("Play")
+                self.fig.suptitle(f"Playback failed: {error}")
+                self.fig.canvas.draw_idle()
+            elif index == self.frame:
+                draw_scene(scene, self.backend, pov=self.pov, box_styles=NUSCENES_BOX_STYLES,
+                           point_styles=NUSCENES_POINT_STYLES, camera_styles=NUSCENES_CAMERA_STYLES)
+                self.displayed_frame = index
+                self.fig.canvas.draw_idle()
+
     def on_timer(self):
-        if self.playing:
+        if self.playing and self.displayed_frame == self.frame:
             self.render_frame(self.frame + 1)
+
+    def on_close(self, event):
+        self.timer.stop()
+        self.scene_timer.stop()
+        self.playback.close()
 
     def toggle_play(self, event=None):
         self.playing = not self.playing

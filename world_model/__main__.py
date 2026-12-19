@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import sys
+from collections.abc import AsyncIterable, Callable
 from pathlib import Path
 
 # Editors can run this file directly without supplying a package context.
@@ -15,12 +17,21 @@ import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import load_nuscenes_dataset, scene_frame_count
-from world_model.adapters.sensor_frames import read_sensor_frame, read_frame_annotations
+from world_model.adapters.sensor_frames import read_frame_annotations
 from world_model.adapters.nuscenes import scene_from_sensor_frame
-from world_model.sensor_stream import FrameQueue, FrameWorker, FrameConsumer
+from world_model.sensor_stream import mock_sensor_readings
+from world_model.pubsub import FrameBus
+from world_model.sensors.consumers import write_sensor_frames, update_world_from_sensor_frames
+from world_model.sensors.publisher import publish_sensor_frames
+from world_model.adapters import SensorFrame
+from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.live_source import read_live_sensor_readings
+from world_model.sensors.nuscenes_source import read_nuscenes_frames
+from world_model.sensors.recording import NuScenesRecorder
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 from world_model.viewer import SceneViewer
+from world_model.viewer_playback import ViewerPlayback
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_ROOT = PROJECT_ROOT / "data" / "nuscenes"
@@ -60,30 +71,18 @@ def create_nuscenes_viewer(
     if not 0 <= start_frame < total_frames:
         raise IndexError(f"Frame {start_frame} is outside {scene_name!r} (0..{total_frames - 1})")
 
-    frame_queue = FrameQueue()
-    frame_worker = FrameWorker(frame_queue)
-    selected = {"index": start_frame}
-
-    def process_frame(frame):
+    def build_scene(frame):
         annotations = read_frame_annotations(dataset, scene_name, frame.frame_id) if include_annotations else None
         return scene_from_sensor_frame(frame, annotations, max_range_m=max_range_m,
-                                       lidar_stride=lidar_stride,
-                                       title=f"{scene_name}  |  frame {selected['index'] + 1}/{total_frames}  ({frame.frame_id[:8]})")
+                                       lidar_stride=lidar_stride, title=frame.frame_id)
 
-    consumer = FrameConsumer(frame_queue, process_frame)
-
-    def get_scene(index: int) -> Scene:
-        selected["index"] = index
-        frame = read_sensor_frame(dataset, scene_name, index)
-        frame_worker.submit_frame(frame, force=True)
-        return asyncio.run(consumer.consume_one())
-
-    viewer = SceneViewer(get_scene, total_frames, start_frame, max_range_m, fps)
+    playback = ViewerPlayback(dataset, scene_name, total_frames, run_capture, build_scene)
+    viewer = SceneViewer(playback, total_frames, start_frame, max_range_m, fps)
     return viewer.fig, viewer.ax
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="View a nuScenes recording frame by frame in 3D.")
+    parser = argparse.ArgumentParser(description="Run the 3D world model or capture sensor frames.")
     parser.add_argument("--scene", default=DEFAULT_SCENE, help=f"nuScenes scene name or token (default: {DEFAULT_SCENE})")
     parser.add_argument("--frame", type=int, default=0, help="Starting keyframe index (default: 0)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
@@ -96,11 +95,79 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fps", type=float, default=2.0, help="Playback frames per second (default: 2.0)")
     parser.add_argument("--list-scenes", action="store_true", help="List available scenes in the dataset and exit")
     parser.add_argument("--synthetic", action="store_true", help="Show the simple synthetic scene instead of nuScenes")
+    parser.add_argument("--capture", choices=("mock", "nuscenes", "live"),
+                        help="Run the background recorder and world processor")
+    parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
+    parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     return parser.parse_args(argv)
+
+
+async def run_capture(
+    sensor_frames: AsyncIterable[SensorFrame],
+    write_sensor_frame: Callable[[SensorFrame], None],
+    handle_scene: Callable[[Scene], None],
+    *,
+    recorder_capacity: int = 100,
+    build_scene: Callable[[SensorFrame], Scene] = scene_from_sensor_frame,
+) -> int:
+    """Set up the bus, start both consumers and publish frames until the source ends."""
+    bus = FrameBus()
+    recording_subscription = bus.subscribe("recorder", capacity=recorder_capacity)
+    world_subscription = bus.subscribe("world", capacity=1, overflow="drop_oldest")
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(write_sensor_frames(recording_subscription, write_sensor_frame))
+        tasks.create_task(update_world_from_sensor_frames(world_subscription, handle_scene, build_scene=build_scene))
+        publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
+
+    source_error = publisher.result()
+    if source_error is not None:
+        raise source_error
+    return world_subscription.dropped
+
+
+async def run_capture_command(args: argparse.Namespace) -> None:
+    """Connect the selected source to the recording and world consumers."""
+    def handle_scene(scene: Scene) -> None:
+        print("World updated", scene.title)
+
+    dataset = None
+    source_scene = None
+    if args.capture == "mock":
+        sensor_readings = mock_sensor_readings(args.count or 1)
+        frames = assemble_sensor_frames(sensor_readings)
+    elif args.capture == "nuscenes":
+        dataset = load_nuscenes_dataset(args.data_root, version=args.version)
+        frames = read_nuscenes_frames(dataset, args.scene, args.count)
+        source_scene = args.scene
+    elif args.capture == "live":
+        sensor_readings = read_live_sensor_readings()
+        frames = assemble_sensor_frames(sensor_readings)
+    else:
+        raise ValueError(f"Unknown capture source {args.capture!r}")
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    recorder = NuScenesRecorder(args.record_to, source_dataset=dataset, source_scene=source_scene)
+    skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene)
+    await asyncio.to_thread(recorder.finish)
+    if args.record_to is not None:
+        print("Recorded", len(recorder.samples), "frames in", args.record_to)
+    print("Skipped world updates", skipped)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.count is not None and args.count < 1:
+        raise ValueError("--count must be positive")
+    if args.record_to is not None and not args.capture:
+        raise ValueError("--record-to requires --capture")
+    if args.capture:
+        try:
+            asyncio.run(run_capture_command(args))
+        except NotImplementedError as exc:
+            raise SystemExit(str(exc)) from exc
+        return
     if args.synthetic:
         run_synthetic_demo()
         return

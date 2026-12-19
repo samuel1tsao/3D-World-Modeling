@@ -1,0 +1,150 @@
+import asyncio
+import threading
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+import numpy as np
+
+from world_model.adapters import SensorFrame, scene_from_sensor_frame
+from world_model.sensor_stream import SensorReading, mock_sensor_readings
+from world_model.__main__ import run_capture
+from world_model.sensors.frame_assembly import assemble_sensor_frames
+
+
+def reading(channel, timestamp=1, version="v1"):
+    camera = channel == "camera"
+    data = np.zeros((2, 2, 3), dtype=np.uint8) if camera else np.ones((1, 3))
+    return SensorReading(channel, timestamp, data, np.eye(4), version, np.eye(3) if camera else None)
+
+
+class CaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mock_capture(self):
+        recorded, scenes = [], []
+        await run_capture(assemble_sensor_frames(mock_sensor_readings(1)), recorded.append, scenes.append)
+        frame, = recorded
+        self.assertIsInstance(frame, SensorFrame)
+        self.assertEqual(scenes[0].title, frame.frame_id)
+        self.assertEqual(frame.capture_timestamps_us["lidar"], 8000)
+        np.testing.assert_allclose(scenes[0].points[0].xyz_m, [[1, 0, 2.1]])
+        np.testing.assert_allclose(scenes[0].points[1].xyz_m, [[3, 0, .6]])
+        np.testing.assert_allclose(frame.rig_to_camera[:3, 3], [-1.5, 0, -1.8])
+
+    async def test_reader_owns_reused_buffers(self):
+        async def source():
+            camera = reading("camera")
+            yield camera
+            camera.data[:] = 99
+            yield reading("radar")
+            yield reading("lidar")
+
+        frame, = [item async for item in assemble_sensor_frames(source())]
+        np.testing.assert_equal(frame.image_rgb, 0)
+
+    async def test_invalid_or_incomplete_readings_stay_off_bus(self):
+        async def source():
+            yield replace(reading("radar"), data=np.zeros((2, 2)))
+            yield replace(reading("camera"), sensor_to_rig=np.zeros((4, 4)))
+            yield reading("camera")
+            yield reading("camera")
+            yield reading("camera", 2)
+            yield reading("radar", 20)
+            yield reading("lidar", 21)
+            yield reading("camera", 22, "v2")
+
+        errors = []
+        frames = assemble_sensor_frames(source(), max_skew_us=5, report=lambda item, code: errors.append(code))
+        self.assertEqual([frame async for frame in frames], [])
+        self.assertEqual(set(errors), {"invalid_points", "invalid_transform", "out_of_order",
+                                       "replaced", "skew", "calibration_mismatch", "shutdown_incomplete"})
+
+    async def test_idle_timeout_and_cancellation(self):
+        timeout = asyncio.Event()
+
+        async def source():
+            yield reading("camera")
+            await asyncio.Event().wait()
+
+        def report(item, code):
+            if code == "timeout":
+                timeout.set()
+
+        frames = assemble_sensor_frames(source(), timeout_s=.02, report=report)
+        task = asyncio.create_task(run_capture(frames, self.fail, self.fail))
+        await asyncio.wait_for(timeout.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    async def test_stalled_world_does_not_delay_recording(self):
+        first = await anext(assemble_sensor_frames(mock_sensor_readings(1)))
+        building, recorded_all = threading.Event(), threading.Event()
+        recorded, scenes = [], []
+
+        async def source():
+            yield first
+            self.assertTrue(await asyncio.to_thread(building.wait, 2))
+            yield replace(first, frame_id="second")
+            yield replace(first, frame_id="third")
+
+        def record(frame):
+            recorded.append(frame.frame_id)
+            if len(recorded) == 3:
+                recorded_all.set()
+
+        def slow_scene(frame):
+            building.set()
+            self.assertTrue(recorded_all.wait(2))
+            return scene_from_sensor_frame(frame)
+
+        skipped = await run_capture(source(), record, scenes.append, build_scene=slow_scene)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(recorded, [first.frame_id, "second", "third"])
+        self.assertEqual([scene.title for scene in scenes], [first.frame_id, "third"])
+
+    async def test_source_error_drains_frames(self):
+        async def source():
+            yield await anext(assemble_sensor_frames(mock_sensor_readings(1)))
+            raise OSError("disconnected")
+
+        recorded, scenes = [], []
+        with self.assertRaisesRegex(OSError, "disconnected"):
+            await run_capture(source(), recorded.append, scenes.append)
+        self.assertEqual(recorded[0].frame_id, scenes[0].title)
+
+    async def test_failed_writer_stops_idle_source(self):
+        async def source():
+            yield await anext(assemble_sensor_frames(mock_sensor_readings(1)))
+            await asyncio.Event().wait()
+
+        def fail_write(frame):
+            raise OSError("disk full")
+
+        with self.assertRaises(ExceptionGroup) as raised:
+            await asyncio.wait_for(run_capture(source(), fail_write, lambda scene: None), 2)
+        self.assertIsInstance(raised.exception.exceptions[0], OSError)
+
+    async def test_recorder_overflow_drains_accepted_frames_and_fails(self):
+        first = await anext(assemble_sensor_frames(mock_sensor_readings(1)))
+        writing, release = threading.Event(), threading.Event()
+        recorded = []
+
+        def slow_write(frame):
+            writing.set()
+            self.assertTrue(release.wait(2))
+            recorded.append(frame.frame_id)
+
+        async def source():
+            try:
+                yield first
+                self.assertTrue(await asyncio.to_thread(writing.wait, 2))
+                yield replace(first, frame_id="queued")
+                yield replace(first, frame_id="overflow")
+                self.fail("Capture continued after the recording queue filled")
+            finally:
+                release.set()
+
+        with self.assertRaises(ExceptionGroup) as raised:
+            await run_capture(source(), slow_write, lambda scene: None, recorder_capacity=1)
+        self.assertIsInstance(raised.exception.exceptions[0], BufferError)
+        self.assertEqual(recorded, [first.frame_id, "queued"])

@@ -7,6 +7,33 @@
 - Organize changes into small, digestible units that are easy to review. Explain the purpose and verification of each change.
 - Review changes for readability, correctness, and consistency with the surrounding code before presenting them.
 
+## Package ownership
+
+| Under `world_model/` | Responsibility |
+| --- | --- |
+| `__main__.py` | Run options, dependency setup, startup and shutdown |
+| `sensors/` | Read sensor inputs and assemble frames |
+| `adapters/` | Translate dataset formats and sensor frames |
+| `pipeline/` | Publish frames and deliver them to subscribers |
+| `recording/` | Write logs and recordings, locate completed runs |
+| `world/` | Turn incoming frames into scene updates |
+| `geometry/` | Define scene objects and spatial transforms |
+| `models/` | Run inference and produce predictions |
+| `viewer/` | Handle user interaction and playback |
+| `rendering/` | Draw scenes |
+
+## Development workflow
+
+- Keep `world_model/__main__.py` runnable directly from an IDE. Group editable
+  defaults near the top. Verify that CLI overrides apply to one run.
+- Make the active mode, input and output paths clear. Keep README setup
+  instructions usable from a fresh checkout, including how to obtain sample
+  nuScenes data and run a minimal example.
+- For capture, recording or replay changes, use an isolated recording root.
+  Run nuScenes capture twice through the no-argument IDE path. Verify two
+  distinct completed runs. Switch to replay, confirm it opens the latest run
+  and check that replay creates no recording. Keep personal defaults intact.
+
 ## Architecture checks
 
 - Compare function signatures and dependency ownership with the README diagrams.

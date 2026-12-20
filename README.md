@@ -62,13 +62,52 @@ The [viewer](world_model/viewer.py) sends frame requests and draws scenes.
 
 ## Quick start
 
-Use Python 3.11 and install dependencies with `python -m pip install -r requirements.txt`.
+From the repository root, use Python 3.11 and install dependencies with
+`python -m pip install -r requirements.txt`. Mock capture and the synthetic viewer
+work immediately. For real sensor data, [set up nuScenes Mini](#set-up-nuscenes-mini).
 
 | Try it | Command |
 | --- | --- |
 | Trace one frame through recording and world update | `python -m world_model --capture mock` |
 | Open a synthetic 3D scene without a dataset | `python -m world_model --synthetic` |
 | Explore nuScenes mini from `data/nuscenes` | `python -m world_model --viewer --scene scene-0061` |
+
+### Set up nuScenes Mini
+
+Start with the 10-scene sample dataset (4.17 GB download). Git ignores `data/`.
+
+1. Run `python -m jupyterlab notebooks/sensor_frame_exploration.ipynb`.
+2. Run the first two code cells in order. They locate the project and download
+   and extract Mini into `data/nuscenes/`. The setup skips an existing installation.
+   If you prefer a manual download, extract [v1.0-mini.tgz](https://www.nuscenes.org/data/v1.0-mini.tgz)
+   into the same folder.
+3. Check that `data/nuscenes/` directly contains `maps/`, `samples/`, `sweeps/`
+   and `v1.0-mini/sample.json`. In a terminal at the repository root, run
+
+```sh
+python -m world_model --list-scenes
+python -m world_model --viewer --scene scene-0061
+```
+
+The list should show 10 scenes, including `scene-0061` with 39 frames.
+Press Space in the viewer to play or pause.
+
+### Set up the full nuScenes dataset (optional)
+
+1. Sign in or register on the [nuScenes download page](https://www.nuscenes.org/download).
+   Select nuScenes **Trainval** and download the metadata and all sensor data
+   parts. For the complete dataset, also download **Test** metadata and sensor data.
+2. Extract all archives into a shared folder such as `data/nuscenes-full/`.
+   Merge the sensor folders so `samples/`, `sweeps/` and `maps/` sit alongside
+   `v1.0-trainval/` and, if downloaded, `v1.0-test/`.
+3. Pass the dataset root and version on each run. The defaults still select Mini.
+
+```sh
+python -m world_model --data-root data/nuscenes-full --version v1.0-trainval --list-scenes
+python -m world_model --data-root data/nuscenes-full --version v1.0-trainval --viewer --scene scene-0061
+```
+
+To list Test scenes, replace `v1.0-trainval` with `v1.0-test` in the first command.
 
 ### Configure a run
 
@@ -137,7 +176,7 @@ Model failures and mismatched frame IDs are logged and skipped.
 
 ## Record and reopen nuScenes data
 
-Place nuScenes mini in `data/nuscenes`. Capture three frames and open the latest completed recording.
+After [setting up nuScenes Mini](#set-up-nuscenes-mini), capture three frames and open the latest completed recording.
 
 ```shell
 python -m world_model --capture nuscenes --scene scene-0061 --count 3

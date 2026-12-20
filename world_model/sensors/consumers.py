@@ -1,4 +1,4 @@
-"""The two queues drain independently. Blocking work runs on worker threads."""
+"""Record frames and build display scenes on independent worker threads."""
 import asyncio
 from collections.abc import Callable
 

@@ -11,9 +11,13 @@ from nuscenes.utils.geometry_utils import transform_matrix
 from PIL import Image
 from pyquaternion import Quaternion
 
+from world_model.geometry.transforms import project_points, transform_points
+
 
 @dataclass
 class SensorFrame:
+    """Points are in rig coordinates unless prefixed with raw_ (sensor coordinates)."""
+
     frame_id: str
     reference_timestamp_us: int
     image_rgb: np.ndarray
@@ -26,6 +30,8 @@ class SensorFrame:
     radar_velocity_xyz_mps: np.ndarray | None = None
     sensor_to_rig: dict[str, np.ndarray] | None = None
     calibration_version: str | None = None
+    raw_radar_points_xyz_m: np.ndarray | None = None
+    raw_lidar_points_xyz_m: np.ndarray | None = None
 
 
 @dataclass
@@ -88,10 +94,6 @@ def record_transform(record):
     return transform_matrix(record["translation"], Quaternion(record["rotation"]))
 
 
-def transform_points(points_xyz, transform):
-    return points_xyz @ transform[:3, :3].T + transform[:3, 3]
-
-
 def read_sensor_frame(dataset, scene, frame):
     sample = resolve_sample(dataset, scene, frame)
     camera = sensor_record(dataset, sample, "CAM_FRONT")
@@ -103,7 +105,7 @@ def read_sensor_frame(dataset, scene, frame):
 
     radar_points = RadarPointCloud.from_file(dataset.get_sample_data_path(radar["token"])).points
     lidar_points = LidarPointCloud.from_file(dataset.get_sample_data_path(lidar["token"])).points
-    sensor_to_rig = {}
+    sensor_to_rig = {"camera": record_transform(camera_calibration)}
     for name, record in (("radar", radar), ("lidar", lidar)):
         # Account for where the car was when each sensor recorded its points.
         sensor_to_ego = record_transform(dataset.get("calibrated_sensor", record["calibrated_sensor_token"]))
@@ -120,7 +122,10 @@ def read_sensor_frame(dataset, scene, frame):
         image_rgb=image_rgb,
         capture_timestamps_us={"camera": camera["timestamp"], "radar": radar["timestamp"], "lidar": lidar["timestamp"]},
         camera_intrinsics=np.asarray(camera_calibration["camera_intrinsic"]),
-        rig_to_camera=np.linalg.inv(record_transform(camera_calibration)),
+        rig_to_camera=np.linalg.inv(sensor_to_rig["camera"]),
+        sensor_to_rig=sensor_to_rig,
+        raw_radar_points_xyz_m=radar_points[:3].T,
+        raw_lidar_points_xyz_m=lidar_points[:3].T,
         radar_points_xyz_m=transform_points(radar_points[:3].T, sensor_to_rig["radar"]),
         lidar_points_xyz_m=transform_points(lidar_points[:3].T, sensor_to_rig["lidar"]),
         lidar_intensity=lidar_points[3],
@@ -159,14 +164,3 @@ def read_frame_annotations(dataset, scene, frame):
             camera_distance_m=float(np.linalg.norm(rig_position_m - camera_origin_m)),
         ))
     return FrameAnnotations(sample["token"], objects)
-
-
-def project_points(points_xyz_m, frame):
-    # Find where each 3D point would appear in the photo.
-    camera_points = transform_points(points_xyz_m, frame.rig_to_camera)
-    depth_m = camera_points[:, 2]
-    homogeneous_pixels = camera_points @ frame.camera_intrinsics.T
-    pixels = np.full((len(depth_m), 2), np.nan)
-    visible = depth_m > 0.1
-    pixels[visible] = homogeneous_pixels[visible, :2] / depth_m[visible, None]
-    return pixels, depth_m

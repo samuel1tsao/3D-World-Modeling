@@ -81,13 +81,13 @@ class FrameBus:
         return subscription
 
     def publish(self, frame: SensorFrame):
-        """Queue the same frame without waiting for either consumer."""
+        """Queue the same frame without waiting for any consumer."""
         if self.closed:
             raise RuntimeError("Bus is closed")
         if not isinstance(frame, SensorFrame):
             raise TypeError("Expected a SensorFrame")
 
-        # Both consumers see the same image, points and calibration arrays.
+        # All consumers see the same image, points and calibration arrays.
         for value in vars(frame).values():
             if isinstance(value, np.ndarray):
                 value.setflags(write=False)

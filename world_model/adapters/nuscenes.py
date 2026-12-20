@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from world_model import Box3D, Camera, PointCloud, Pose, Scene
+from world_model import Box3D, Camera, PointCloud, Scene
+from world_model.geometry.transforms import camera_pose_in_rig
 
 from .sensor_frames import (
     FrameAnnotations,
@@ -39,13 +40,7 @@ def scene_from_sensor_frame(
     if lidar_stride < 1:
         raise ValueError("lidar_stride must be at least 1")
 
-    # Flip rig->camera into camera->rig so its columns sit directly in the car/rig frame.
-    # In nuScenes camera coordinates: +X is right, +Y is down, +Z is forward out of the lens.
-    camera_to_rig = np.linalg.inv(frame.rig_to_camera)
-    camera_position = camera_to_rig[:3, 3]
-    camera_forward = camera_to_rig[:3, 2]
-    camera_up = -camera_to_rig[:3, 1]  # negate +Y (down) to get camera up
-    pose = Pose(position_m=camera_position, direction=camera_forward, up=camera_up)
+    pose = camera_pose_in_rig(frame)
 
     # Derive the view cone's horizontal FOV and aspect ratio from image size and focal lengths.
     height, width = frame.image_rgb.shape[:2]

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import threading
 from collections.abc import AsyncIterable, Callable
 from pathlib import Path
 
@@ -21,6 +22,8 @@ from world_model.adapters.sensor_frames import read_frame_annotations
 from world_model.adapters.nuscenes import scene_from_sensor_frame
 from world_model.sensor_stream import mock_sensor_readings
 from world_model.pubsub import FrameBus
+from world_model.models import PredictionModel, Predictions
+from world_model.models.consumer import run_model_inference
 from world_model.sensors.consumers import write_sensor_frames, update_world_from_sensor_frames
 from world_model.sensors.publisher import publish_sensor_frames
 from world_model.adapters import SensorFrame
@@ -56,31 +59,6 @@ def run_synthetic_demo() -> None:
     plt.show()
 
 
-def create_nuscenes_viewer(
-    dataset,
-    scene_name: str,
-    *,
-    start_frame: int = 0,
-    include_annotations: bool = True,
-    max_range_m: float | None = 45.0,
-    lidar_stride: int = 4,
-    fps: float = 2.0,
-):
-    """Build an interactive frame-by-frame 3D Matplotlib viewer for a nuScenes scene."""
-    total_frames = scene_frame_count(dataset, scene_name)
-    if not 0 <= start_frame < total_frames:
-        raise IndexError(f"Frame {start_frame} is outside {scene_name!r} (0..{total_frames - 1})")
-
-    def build_scene(frame):
-        annotations = read_frame_annotations(dataset, scene_name, frame.frame_id) if include_annotations else None
-        return scene_from_sensor_frame(frame, annotations, max_range_m=max_range_m,
-                                       lidar_stride=lidar_stride, title=frame.frame_id)
-
-    playback = ViewerPlayback(dataset, scene_name, total_frames, run_capture, build_scene)
-    viewer = SceneViewer(playback, total_frames, start_frame, max_range_m, fps)
-    return viewer.fig, viewer.ax
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the 3D world model or capture sensor frames.")
     parser.add_argument("--scene", default=DEFAULT_SCENE, help=f"nuScenes scene name or token (default: {DEFAULT_SCENE})")
@@ -109,15 +87,23 @@ async def run_capture(
     *,
     recorder_capacity: int = 100,
     build_scene: Callable[[SensorFrame], Scene] = scene_from_sensor_frame,
+    model: PredictionModel | None = None,
+    handle_predictions: Callable[[Predictions], None] | None = None,
 ) -> int:
-    """Set up the bus, start both consumers and publish frames until the source ends."""
+    """Set up the bus, start the consumers and publish frames until the source ends."""
     bus = FrameBus()
     recording_subscription = bus.subscribe("recorder", capacity=recorder_capacity)
     world_subscription = bus.subscribe("world", capacity=1, overflow="drop_oldest")
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(write_sensor_frames(recording_subscription, write_sensor_frame))
-        tasks.create_task(update_world_from_sensor_frames(world_subscription, handle_scene, build_scene=build_scene))
+        tasks.create_task(update_world_from_sensor_frames(
+            world_subscription, handle_scene, build_scene=build_scene,
+        ))
+        if model is not None:
+            inference_subscription = bus.subscribe("inference", capacity=1, overflow="drop_oldest")
+            tasks.create_task(run_model_inference(inference_subscription, model, handle_predictions))
+
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
 
     source_error = publisher.result()
@@ -126,8 +112,8 @@ async def run_capture(
     return world_subscription.dropped
 
 
-async def run_capture_command(args: argparse.Namespace) -> None:
-    """Connect the selected source to the recording and world consumers."""
+async def run_capture_command(args: argparse.Namespace, *, model: PredictionModel | None = None) -> None:
+    """Connect the selected source to the capture consumers."""
     def handle_scene(scene: Scene) -> None:
         print("World updated", scene.title)
 
@@ -148,14 +134,14 @@ async def run_capture_command(args: argparse.Namespace) -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     recorder = NuScenesRecorder(args.record_to, source_dataset=dataset, source_scene=source_scene)
-    skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene)
+    skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model)
     await asyncio.to_thread(recorder.finish)
     if args.record_to is not None:
         print("Recorded", len(recorder.samples), "frames in", args.record_to)
     print("Skipped world updates", skipped)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, *, model: PredictionModel | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.count is not None and args.count < 1:
@@ -164,7 +150,7 @@ def main(argv: list[str] | None = None) -> None:
         raise ValueError("--record-to requires --capture")
     if args.capture:
         try:
-            asyncio.run(run_capture_command(args))
+            asyncio.run(run_capture_command(args, model=model))
         except NotImplementedError as exc:
             raise SystemExit(str(exc)) from exc
         return
@@ -179,16 +165,40 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     max_range_m = None if args.max_range <= 0 else args.max_range
-    create_nuscenes_viewer(
-        dataset,
-        args.scene,
-        start_frame=args.frame,
-        include_annotations=not args.no_annotations,
-        max_range_m=max_range_m,
-        lidar_stride=args.lidar_stride,
-        fps=args.fps,
-    )
-    plt.show()
+    total_frames = scene_frame_count(dataset, args.scene)
+    playback = ViewerPlayback(dataset, args.scene, total_frames)
+    SceneViewer(playback, total_frames, start_frame=args.frame, max_range_m=max_range_m, fps=args.fps)
+
+    def build_scene(frame: SensorFrame) -> Scene:
+        annotations = None
+        if not args.no_annotations:
+            annotations = read_frame_annotations(dataset, args.scene, frame.frame_id)
+        return scene_from_sensor_frame(
+            frame, annotations, max_range_m=max_range_m, lidar_stride=args.lidar_stride,
+        )
+
+    recorder = NuScenesRecorder()
+
+    def run_background_capture():
+        try:
+            asyncio.run(run_capture(
+                playback.sensor_frames(),
+                recorder.write_sensor_frame,
+                playback.receive_scene,
+                build_scene=build_scene,
+                model=model,
+            ))
+        except Exception as exc:
+            playback.report_error(exc)
+
+    # Matplotlib owns the main thread. The capture loop drains after the window closes.
+    capture_thread = threading.Thread(target=run_background_capture, name="exploration-capture")
+    capture_thread.start()
+    try:
+        plt.show(block=True)
+    finally:
+        playback.close()
+        capture_thread.join()
 
 
 if __name__ == "__main__":

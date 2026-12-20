@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from world_model.adapters.sensor_frames import SensorFrame
+from world_model.geometry.transforms import transform_points
 from world_model.sensors.validation import rejection_reason
 
 
@@ -36,10 +37,8 @@ def build_sensor_frame(readings):
     """Combine three matched snapshots using the camera capture as reference."""
     camera = readings["camera"]
 
-    def rig_points(reading):
-        # Rotate sensor-space points, then add the mounting offset in meters.
-        matrix = reading.sensor_to_rig
-        return reading.data @ matrix[:3, :3].T + matrix[:3, 3]
+    radar = readings["radar"]
+    lidar = readings["lidar"]
 
     return SensorFrame(
         frame_id=uuid.uuid4().hex,
@@ -48,8 +47,10 @@ def build_sensor_frame(readings):
         image_rgb=camera.data,
         camera_intrinsics=camera.camera_intrinsics,
         rig_to_camera=np.linalg.inv(camera.sensor_to_rig),
-        radar_points_xyz_m=rig_points(readings["radar"]),
-        lidar_points_xyz_m=rig_points(readings["lidar"]),
+        raw_radar_points_xyz_m=radar.data,
+        raw_lidar_points_xyz_m=lidar.data,
+        radar_points_xyz_m=transform_points(radar.data, radar.sensor_to_rig),
+        lidar_points_xyz_m=transform_points(lidar.data, lidar.sensor_to_rig),
         sensor_to_rig={key: item.sensor_to_rig for key, item in readings.items()},
         calibration_version=camera.calibration_version,
     )

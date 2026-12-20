@@ -6,13 +6,14 @@ Explore nuScenes in 3D or run capture from the terminal. Each source publishes t
 
 ```mermaid
 flowchart TB
-    D[nuScenes dataset] -->|Complete frames| P[publish_sensor_frames]
-    S[Mock or live readings] --> A[Match camera, radar and LiDAR]
+    C[run_capture] -. starts background tasks .-> P & R & W & I
+    D[nuScenes dataset] -->|Complete frames| P[pipeline / publish_sensor_frames]
+    S[Mock or live readings] --> A[sensors / Match camera, radar and LiDAR]
     A --> P
     P -->|SensorFrame| B[FrameBus]
-    B -->|Ordered queue| R[Recorder]
-    B -->|Latest frame| W[World update]
-    B -->|Latest frame| I[Optional inference]
+    B -->|Ordered queue| R[recording / Write frames]
+    B -->|Latest frame| W[world / Build scenes]
+    B -->|Latest frame| I[models / Optional inference]
     R --> L[Frame log and optional export]
     W --> V[Scene for viewer or terminal]
     I --> M[Predictions by frame ID]
@@ -22,13 +23,17 @@ flowchart TB
     class R,W,I consumer
 ```
 
-[`run_capture`](world_model/__main__.py) subscribes each consumer before starting the
-[publisher](world_model/sensors/publisher.py). [FrameBus](world_model/pubsub.py) queues the same frame for each task. Blocking work runs on worker threads.
+[`sensors/`](world_model/sensors/) reads or assembles complete frames.
+[`run_capture`](world_model/__main__.py) creates the [FrameBus](world_model/pipeline/pubsub.py)
+and subscribes each consumer before starting the [publisher](world_model/pipeline/publisher.py).
+The publisher queues each frame through the bus. Consumers run as independent asyncio
+tasks and send blocking work to worker threads. When the source ends, the publisher
+closes the bus and `run_capture` waits for consumers to finish queued work.
 
 | If inference is busy with F1 when F2 and F3 arrive | What happens |
 | --- | --- |
-| [Recorder](world_model/sensors/consumers.py) | Writes F1 → F2 → F3. Overflow stops capture after 100 waiting frames by default. |
-| [World update](world_model/sensors/consumers.py) | Can display F3 while inference is still processing F1. |
+| [Recorder](world_model/recording/consumer.py) | Writes F1 → F2 → F3. Overflow stops capture after 100 waiting frames by default. |
+| [World update](world_model/world/consumer.py) | Can display F3 while inference is still processing F1. |
 | [Inference](world_model/models/consumer.py) | Finishes F1 → skips F2 → processes F3. |
 
 ## How the viewer connects
@@ -51,8 +56,8 @@ sequenceDiagram
     Capture-->>App: Finish queued work and exit
 ```
 
-The [viewer](world_model/viewer.py) sends frame requests and draws scenes.
-[Playback](world_model/viewer_playback.py) handles the handoff. Only the inference consumer calls the model.
+The [viewer](world_model/viewer/viewer.py) sends frame requests and draws scenes.
+[Playback](world_model/viewer/playback.py) handles the handoff. Only the inference consumer calls the model.
 
 | Mode | What advances the source | Display |
 | --- | --- | --- |
@@ -127,15 +132,24 @@ for one run. The viewer ignores `DEFAULT_COUNT` and `DEFAULT_RECORD_TO`.
 
 ```mermaid
 flowchart LR
-    C[Camera at 0 ms] --> R[Radar at 3 ms]
-    R --> L[LiDAR at 8 ms]
-    L --> T{All three within 50 ms?}
-    T -->|Yes| F[Yield SensorFrame]
-    T -->|No| W[Wait for a matching reading]
+    S[Mock or live source] -->|SensorReading| A[assemble_sensor_frames]
+    A -->|Each reading| B[FrameAssembler]
+    B -->|Synchronous check and copy| V[SensorReading.validated_snapshot]
+    V -->|Valid snapshot| M[Match time and calibration]
+    V -->|Invalid| R[Report and skip]
+    M -->|Complete set| F[Yield SensorFrame]
+    A -. starts background task .-> E[Expire unmatched readings]
 ```
 
-The [assembler](world_model/sensors/frame_assembly.py) reads one combined stream, in any channel order.
-It copies device buffers and checks every 100 ms for readings waiting at least one second.
+The [assembler](world_model/sensors/frame_assembly.py) accepts channels in any order.
+It calls [`validated_snapshot`](world_model/sensors/sensor_reading.py) before updating
+the channel timestamp or replacing a pending reading. A rejected reading can be
+retried at the same timestamp. A background task checks every 100 ms for readings
+waiting at least one second and stops when the stream closes.
+
+For example, the [mock source](world_model/sensors/mock_source.py) yields camera,
+radar and LiDAR readings at 0, 3 and 8 ms. They share a calibration version and
+fit within the default 50 ms window, so the third reading completes the frame.
 [nuScenes](world_model/sensors/nuscenes_source.py) already provides complete samples.
 
 ### Shared geometry
@@ -208,7 +222,7 @@ flowchart LR
     R --> L[validation.jsonl]
 ```
 
-The [recorder](world_model/sensors/recording.py) copies front camera, front radar and roof LiDAR keyframes,
+The [recorder](world_model/recording/recorder.py) copies front camera, front radar and roof LiDAR keyframes,
 calibration, poses and map data. It rebuilds sample links and excludes intermediate sweeps.
 The validation log records sample checks, timestamp checks and write failures when writable.
 Only successful exports publish the version folder. Mock and live disk encoding remain pending.

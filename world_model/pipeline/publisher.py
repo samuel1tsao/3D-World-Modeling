@@ -3,7 +3,7 @@ import asyncio
 from collections.abc import AsyncIterable
 
 from world_model.adapters import SensorFrame
-from world_model.pubsub import FrameBus
+from world_model.pipeline.pubsub import FrameBus
 
 
 async def publish_sensor_frames(sensor_frames: AsyncIterable[SensorFrame], bus: FrameBus) -> Exception | None:

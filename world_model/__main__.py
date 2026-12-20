@@ -17,24 +17,23 @@ if not __package__:
 import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
-from world_model.adapters import load_nuscenes_dataset, scene_frame_count
-from world_model.adapters.sensor_frames import read_frame_annotations
+from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
 from world_model.adapters.nuscenes import scene_from_sensor_frame
-from world_model.sensor_stream import mock_sensor_readings
-from world_model.pubsub import FrameBus
+from world_model.adapters.sensor_frames import read_frame_annotations
 from world_model.models import PredictionModel, Predictions
 from world_model.models.consumer import run_model_inference
-from world_model.sensors.consumers import write_sensor_frames, update_world_from_sensor_frames
-from world_model.sensors.publisher import publish_sensor_frames
-from world_model.adapters import SensorFrame
-from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.live_source import read_live_sensor_readings
-from world_model.sensors.nuscenes_source import read_nuscenes_frames
-from world_model.sensors.recording import RECORDING_VERSION, NuScenesRecorder, latest_recording
+from world_model.pipeline.publisher import publish_sensor_frames
+from world_model.pipeline.pubsub import FrameBus
+from world_model.recording.consumer import write_sensor_frames
+from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, latest_recording
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
-from world_model.viewer import SceneViewer
-from world_model.viewer_playback import ViewerPlayback
+from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.live_source import read_live_sensor_readings
+from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.sensors.nuscenes_source import read_nuscenes_frames
+from world_model.viewer import SceneViewer, ViewerPlayback
+from world_model.world.consumer import update_world_from_sensor_frames
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

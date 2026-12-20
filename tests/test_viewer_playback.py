@@ -11,10 +11,9 @@ import matplotlib.pyplot as plt
 from world_model import Scene
 from world_model.__main__ import main
 from world_model.models import BEVFormer
-from world_model.viewer import SceneViewer
-from world_model.viewer_playback import ViewerPlayback
-from world_model.sensor_stream import mock_sensor_readings
 from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.viewer import SceneViewer, ViewerPlayback
 
 
 class ViewerPlaybackTests(unittest.TestCase):
@@ -72,9 +71,9 @@ class ViewerPlaybackTests(unittest.TestCase):
         with (
             patch("world_model.__main__.load_nuscenes_dataset"),
             patch("world_model.__main__.scene_frame_count", return_value=3),
-            patch("world_model.viewer_playback.read_sensor_frame", side_effect=load_frame),
+            patch("world_model.viewer.playback.read_sensor_frame", side_effect=load_frame),
             patch.object(plt, "show", side_effect=interact_with_viewer),
-            self.assertLogs("world_model.sensors.frame_log", level="INFO") as logs,
+            self.assertLogs("world_model.recording.frame_log", level="INFO") as logs,
         ):
             main(["--viewer", "--frame", "0", "--no-annotations"], model=BEVFormer(predict))
 

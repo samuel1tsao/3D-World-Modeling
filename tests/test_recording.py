@@ -12,7 +12,7 @@ import numpy as np
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model import __main__ as app
 from world_model.__main__ import run_capture
-from world_model.sensors.recording import (
+from world_model.recording.recorder import (
     RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
 )
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 class RecordingFolderTests(unittest.TestCase):
     def test_same_second_captures_and_unfinished_runs(self):
-        with tempfile.TemporaryDirectory() as folder, patch("world_model.sensors.recording.datetime") as clock:
+        with tempfile.TemporaryDirectory() as folder, patch("world_model.recording.recorder.datetime") as clock:
             root = Path(folder) / "recorder"
             clock.now.return_value.strftime.return_value = "2026_12_20_090405"
             with self.assertRaises(FileNotFoundError):

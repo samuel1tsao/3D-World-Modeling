@@ -1,1 +1,1 @@
-"""Read complete sensor frames, record them and update the 3D scene."""
+"""Read sensor data and assemble complete frames."""

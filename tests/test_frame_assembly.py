@@ -2,12 +2,14 @@ import unittest
 
 import numpy as np
 
-from world_model.sensor_stream import FrameWorker, SensorReading, mock_sensor_readings
+from world_model.sensors.frame_assembly import FrameAssembler
+from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.sensors.sensor_reading import SensorReading
 
 
-class SensorStreamTests(unittest.IsolatedAsyncioTestCase):
+class FrameAssemblyTests(unittest.IsolatedAsyncioTestCase):
     async def test_mock_assembly_and_offsets(self):
-        assembler = FrameWorker(interval_s=0)
+        assembler = FrameAssembler(interval_s=0)
         frames = []
         async for reading in mock_sensor_readings(1):
             frame = assembler.add_sensor_reading(reading)
@@ -21,7 +23,7 @@ class SensorStreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_and_skew(self):
         now = [0.0]
-        assembler = FrameWorker(clock=lambda: now[0], timeout_s=2)
+        assembler = FrameAssembler(clock=lambda: now[0], timeout_s=2)
 
         def reading(channel, timestamp):
             camera = channel == "camera"

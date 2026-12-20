@@ -3,7 +3,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 
-from world_model.pubsub import Subscription
+from world_model.pipeline.pubsub import Subscription
 
 from .interface import PredictionModel, Predictions
 

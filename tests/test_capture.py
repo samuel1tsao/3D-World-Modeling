@@ -6,10 +6,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from world_model.adapters import SensorFrame, scene_from_sensor_frame
-from world_model.sensor_stream import SensorReading, mock_sensor_readings
 from world_model.__main__ import run_capture
+from world_model.adapters import SensorFrame, scene_from_sensor_frame
 from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.sensors.sensor_reading import SensorReading
 
 
 def reading(channel, timestamp=1, version="v1"):
@@ -40,6 +41,21 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
 
         frame, = [item async for item in assemble_sensor_frames(source())]
         np.testing.assert_equal(frame.image_rgb, 0)
+
+    async def test_rejected_readings_allow_retries_at_the_same_timestamp(self):
+        async def source():
+            yield replace(reading("camera"), camera_intrinsics=None)
+            yield replace(reading("radar"), data=None)
+            yield replace(reading("lidar"), sensor_to_rig=None)
+            yield reading("camera")
+            yield reading("radar")
+            yield reading("lidar")
+
+        errors = []
+        frames = assemble_sensor_frames(source(), report=lambda item, code: errors.append(code))
+        frame, = [item async for item in frames]
+        self.assertEqual(errors, ["invalid_camera", "invalid_points", "invalid_transform"])
+        self.assertEqual(frame.capture_timestamps_us, {"camera": 1, "radar": 1, "lidar": 1})
 
     async def test_invalid_or_incomplete_readings_stay_off_bus(self):
         async def source():

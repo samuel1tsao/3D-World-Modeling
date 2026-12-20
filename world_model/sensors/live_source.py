@@ -1,7 +1,7 @@
 """Adapter for live camera, radar and LiDAR devices."""
 from collections.abc import AsyncIterator
 
-from world_model.sensor_stream import SensorReading
+from world_model.sensors.sensor_reading import SensorReading
 
 
 def read_live_sensor_readings() -> AsyncIterator[SensorReading]:

@@ -2,9 +2,9 @@ import asyncio
 import unittest
 from dataclasses import replace
 
-from world_model.pubsub import FrameBus, SubscriptionClosed
-from world_model.sensor_stream import mock_sensor_readings
+from world_model.pipeline.pubsub import FrameBus, SubscriptionClosed
 from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.mock_source import mock_sensor_readings
 
 
 class BroadcastTests(unittest.IsolatedAsyncioTestCase):

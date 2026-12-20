@@ -6,12 +6,12 @@ from dataclasses import replace
 import numpy as np
 
 from world_model import Box3D
-from world_model.geometry.transforms import camera_pose_in_rig, project_points
 from world_model.__main__ import run_capture
 from world_model.adapters import scene_from_sensor_frame
+from world_model.geometry.transforms import camera_pose_in_rig, project_points
 from world_model.models import BEVFormer, ImageDetection, Predictions, YoloDepthAnything
-from world_model.sensor_stream import mock_sensor_readings
 from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.mock_source import mock_sensor_readings
 
 
 class PredictionTests(unittest.IsolatedAsyncioTestCase):

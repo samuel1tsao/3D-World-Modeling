@@ -1,8 +1,8 @@
 import unittest
 
-from world_model.sensor_stream import mock_sensor_readings
+from world_model.recording.recorder import NuScenesRecorder
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.recording import NuScenesRecorder
+from world_model.sensors.mock_source import mock_sensor_readings
 
 
 class FrameLogTests(unittest.IsolatedAsyncioTestCase):
@@ -10,7 +10,7 @@ class FrameLogTests(unittest.IsolatedAsyncioTestCase):
         frames = assemble_sensor_frames(mock_sensor_readings(1))
         try:
             frame = await anext(frames)
-            with self.assertLogs("world_model.sensors.frame_log", level="INFO") as logs:
+            with self.assertLogs("world_model.recording.frame_log", level="INFO") as logs:
                 recorder = NuScenesRecorder()
                 recorder.write_sensor_frame(frame)
                 recorder.finish()

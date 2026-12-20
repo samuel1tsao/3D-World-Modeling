@@ -7,7 +7,8 @@ import asyncio
 import logging
 import sys
 import threading
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 
 # Editors can run this file directly without supplying a package context.
@@ -18,10 +19,8 @@ import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
-from world_model.adapters.nuscenes import scene_from_sensor_frame
-from world_model.adapters.sensor_frames import read_frame_annotations
-from world_model.models import PredictionModel, Predictions
-from world_model.models.consumer import run_model_inference
+from world_model.models import BEVFormer, GroundTruth, ModelInference
+from world_model.models.consumer import ModelConsumer
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
@@ -33,7 +32,7 @@ from world_model.sensors.live_source import read_live_sensor_readings
 from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from world_model.viewer import SceneViewer, ViewerPlayback
-from world_model.world.consumer import update_world_from_sensor_frames
+from world_model.world.builder import WorldBuilder
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,9 +45,14 @@ DEFAULT_DATA_ROOT = PROJECT_ROOT / "data" / "nuscenes"
 DEFAULT_VERSION = "v1.0-mini"
 DEFAULT_SCENE = "scene-0061"  # Scene name or token
 
+# Model inference and world building
+DEFAULT_MODEL = "ground_truth"  # "ground_truth", "yolo_depth", "bevformer" or "none"
+DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
+BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
+WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
+
 # Viewer
 DEFAULT_START_FRAME = 0  # Zero-based keyframe index
-DEFAULT_SHOW_ANNOTATIONS = True
 DEFAULT_MAX_RANGE_M = 45.0  # 0 disables cropping
 DEFAULT_LIDAR_STRIDE = 4  # Keep every Nth point
 DEFAULT_FPS = 2.0
@@ -99,8 +103,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
     parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
-    parser.add_argument("--annotations", action=argparse.BooleanOptionalAction, default=DEFAULT_SHOW_ANNOTATIONS,
-                        help="Display ground-truth boxes (default: %(default)s)")
+    inference = parser.add_mutually_exclusive_group()
+    inference.add_argument("--model", choices=("ground_truth", "yolo_depth", "bevformer", "none"),
+                           help="Inference for world building (default: %(default)s)")
+    inference.add_argument("--annotations", dest="model", action="store_const", const="ground_truth")
+    inference.add_argument("--no-annotations", dest="model", action="store_const", const="none")
+    parser.set_defaults(model=DEFAULT_MODEL)
     parser.add_argument("--max-range", type=float, default=DEFAULT_MAX_RANGE_M,
                         help="Horizontal crop radius in meters (0 = no crop, default: %(default)s)")
     parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
@@ -123,42 +131,54 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def select_inference_model(name: str) -> ModelInference | None:
+    """Select the inference implementation and load any required weights once."""
+    if name == "none":
+        return None
+    if name == "ground_truth":
+        return GroundTruth()
+    if name == "yolo_depth":
+        from world_model.models.yolo_depth import load_yolo_depth
+        return load_yolo_depth(WEIGHTS_ROOT)
+    if name == "bevformer":
+        if BEVFORMER_BACKEND is None:
+            raise SystemExit("Set BEVFORMER_BACKEND to a calibrated rig-box predictor in __main__.py.")
+        return BEVFormer(BEVFORMER_BACKEND)
+    raise SystemExit(f"Unknown model: {name}")
+
+
 async def run_capture(
     sensor_frames: AsyncIterable[SensorFrame],
     write_sensor_frame: Callable[[SensorFrame], None],
     handle_scene: Callable[[Scene], None],
     *,
     recorder_capacity: int = DEFAULT_RECORDER_CAPACITY,
-    build_scene: Callable[[SensorFrame], Scene] = scene_from_sensor_frame,
-    model: PredictionModel | None = None,
-    handle_predictions: Callable[[Predictions], None] | None = None,
+    builder: WorldBuilder = DEFAULT_BUILDER,
+    model: ModelInference | None = None,
 ) -> int:
-    """Set up the bus, start the consumers and publish frames until the source ends."""
+    """Subscribe both consumers before publishing. Drain accepted frames on close."""
     bus = FrameBus()
     recording_subscription = bus.subscribe("recorder", capacity=recorder_capacity)
-    world_subscription = bus.subscribe("world", capacity=1, overflow="drop_oldest")
+    model_subscription = bus.subscribe("model", capacity=1, overflow="drop_oldest")
+
+    model_consumer = ModelConsumer(model=model, builder=builder)
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(write_sensor_frames(recording_subscription, write_sensor_frame))
-        tasks.create_task(update_world_from_sensor_frames(
-            world_subscription, handle_scene, build_scene=build_scene,
-        ))
-        if model is not None:
-            inference_subscription = bus.subscribe("inference", capacity=1, overflow="drop_oldest")
-            tasks.create_task(run_model_inference(inference_subscription, model, handle_predictions))
-
+        tasks.create_task(model_consumer.run(model_subscription, handle_scene))
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
 
     source_error = publisher.result()
     if source_error is not None:
         raise source_error
-    return world_subscription.dropped
+    return model_subscription.dropped
 
 
-async def run_capture_command(args: argparse.Namespace, *, model: PredictionModel | None = None) -> None:
+async def run_capture_command(args: argparse.Namespace, *, model: ModelInference | None = None) -> None:
     """Connect the selected source to the capture consumers."""
     def handle_scene(scene: Scene) -> None:
-        print("World updated", scene.title)
+        grid = scene.occupancy_grid
+        print("World updated", scene.frame_id, "occupied cells", grid.occupied.sum() if grid else "unavailable")
 
     dataset = None
     source_scene = None
@@ -190,13 +210,19 @@ async def run_capture_command(args: argparse.Namespace, *, model: PredictionMode
     print("Skipped world updates", skipped)
 
 
-def main(argv: list[str] | None = None, *, model: PredictionModel | None = None) -> None:
+def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.count is not None and args.count < 1:
         raise ValueError("--count must be positive")
     if args.record_to is not None and args.mode not in CAPTURE_SOURCES:
         raise ValueError("--record-to requires --capture")
+    if args.mode not in ("synthetic", "list-scenes"):
+        if model is None:
+            model = select_inference_model(args.model)
+        print("Mode", args.mode, "model", type(model).__name__ if model else "none", flush=True)
+        if args.mode in ("viewer", "nuscenes"):
+            print("Input", args.data_root, args.version, args.scene, flush=True)
     if args.mode in CAPTURE_SOURCES:
         try:
             asyncio.run(run_capture_command(args, model=model))
@@ -231,14 +257,7 @@ def main(argv: list[str] | None = None, *, model: PredictionModel | None = None)
     playback = ViewerPlayback(dataset, args.scene, total_frames)
     SceneViewer(playback, total_frames, start_frame=args.frame, max_range_m=max_range_m, fps=args.fps)
 
-    def build_scene(frame: SensorFrame) -> Scene:
-        annotations = None
-        if args.annotations:
-            annotations = read_frame_annotations(dataset, args.scene, frame.frame_id)
-        return scene_from_sensor_frame(
-            frame, annotations, max_range_m=max_range_m, lidar_stride=args.lidar_stride,
-        )
-
+    builder = replace(DEFAULT_BUILDER, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
     recorder = NuScenesRecorder()
 
     def run_background_capture():
@@ -247,7 +266,7 @@ def main(argv: list[str] | None = None, *, model: PredictionModel | None = None)
                 playback.sensor_frames(),
                 recorder.write_sensor_frame,
                 playback.receive_scene,
-                build_scene=build_scene,
+                builder=builder,
                 model=model,
             ))
         except Exception as exc:

@@ -11,6 +11,7 @@ class PointCloud:
     xyz_m: ArrayLike
     label: str = "Points"
     rgb: ArrayLike | None = None
+    sensor: str | None = None
 
     def __post_init__(self):
         xyz = np.asarray(self.xyz_m, dtype=float)
@@ -29,3 +30,8 @@ class PointCloud:
         xyz = xyz[valid]
         xyz.setflags(write=False)
         object.__setattr__(self, "xyz_m", xyz)
+
+    def within_range(self, radius_m: float) -> "PointCloud":
+        visible = np.linalg.norm(self.xyz_m[:, :2], axis=1) <= radius_m
+        rgb = self.rgb[visible] if self.rgb is not None else None
+        return PointCloud(self.xyz_m[visible], self.label, rgb, self.sensor)

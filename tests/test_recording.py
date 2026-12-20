@@ -39,6 +39,25 @@ class RecordingFolderTests(unittest.TestCase):
 
 @unittest.skipUnless((ROOT / "v1.0-mini" / "sample.json").is_file(), "nuScenes mini unavailable")
 class RecordingTests(unittest.TestCase):
+    def test_ide_capture_twice_and_replay_latest(self):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+            app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=2, RECORDING_ROOT=Path(folder),
+            DEFAULT_REPLAY_FROM=Path(folder), DEFAULT_RECORD_TO=None,
+        ):
+            app.main([])
+            first = latest_recording(Path(folder))
+            app.main([])
+            second = latest_recording(Path(folder))
+            self.assertNotEqual(first, second)
+            with patch.object(app, "DEFAULT_MODE", "replay"), patch.object(app, "SceneViewer") as viewer, \
+                    patch.object(app.plt, "show"):
+                app.main([])
+                playback, count = viewer.call_args.args
+                self.assertEqual(Path(playback.dataset.dataroot), second.resolve())
+                self.assertEqual(count, 2)
+                self.assertIsNone(read_sensor_frame(playback.dataset, playback.scene, 0).annotations)
+            self.assertEqual(set(Path(folder).iterdir()), {first, second})
+
     def test_capture_and_replay_commands(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
             app.main(["--capture", "nuscenes", "--scene", "scene-0103", "--count", "2"])
@@ -69,11 +88,12 @@ class RecordingTests(unittest.TestCase):
                 expected = read_sensor_frame(source, scene, index)
                 actual = read_sensor_frame(replay, scene, index)
                 self.assertEqual(actual.frame_id, expected.frame_id)
+                self.assertIsNone(actual.annotations)
                 self.assertEqual(actual.capture_timestamps_us, expected.capture_timestamps_us)
                 for field in ("image_rgb", "camera_intrinsics", "rig_to_camera", "lidar_points_xyz_m",
                               "lidar_intensity", "radar_points_xyz_m", "radar_velocity_xyz_mps"):
                     np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
-            self.assertEqual(scenes[-1].title, actual.frame_id)
+            self.assertEqual(scenes[-1].frame_id, actual.frame_id)
             self.assertEqual(replay.get("sample", actual.frame_id)["next"], "")
             checks = (output / "validation.jsonl").read_text().splitlines()
             self.assertEqual([json.loads(line)["status"] for line in checks], ["accepted"] * 3)

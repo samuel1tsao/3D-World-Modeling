@@ -11,6 +11,7 @@ from nuscenes.utils.geometry_utils import transform_matrix
 from PIL import Image
 from pyquaternion import Quaternion
 
+from world_model import Box3D
 from world_model.geometry.transforms import project_points, transform_points
 
 
@@ -32,6 +33,7 @@ class SensorFrame:
     calibration_version: str | None = None
     raw_radar_points_xyz_m: np.ndarray | None = None
     raw_lidar_points_xyz_m: np.ndarray | None = None
+    annotations: FrameAnnotations | None = None
 
 
 @dataclass
@@ -50,6 +52,9 @@ class ObjectAnnotation:
 class FrameAnnotations:
     frame_id: str
     objects: list[ObjectAnnotation] | None
+
+    def boxes(self) -> tuple[Box3D, ...]:
+        return tuple(Box3D(obj.rig_corners_m, label=obj.category) for obj in self.objects or ())
 
 
 def resolve_scene(dataset, scene):
@@ -116,7 +121,9 @@ def read_sensor_frame(dataset, scene, frame):
     radar_velocity = np.column_stack((radar_points[8:10].T, np.zeros(radar_points.shape[1])))
     with Image.open(dataset.get_sample_data_path(camera["token"])) as image:
         image_rgb = np.asarray(image.convert("RGB"))
+    annotations = read_frame_annotations(dataset, scene, sample["token"])
     return SensorFrame(
+        annotations=annotations if annotations.objects is not None else None,
         frame_id=sample["token"],
         reference_timestamp_us=sample["timestamp"],
         image_rgb=image_rgb,

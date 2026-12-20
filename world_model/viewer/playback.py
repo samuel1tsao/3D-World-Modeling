@@ -1,9 +1,11 @@
 """Translate exploration controls into requests for stored sensor frames."""
 import asyncio
 import queue
+from collections.abc import AsyncIterator
 from dataclasses import replace
 
-from world_model.adapters import read_sensor_frame
+from world_model import Scene
+from world_model.adapters import SensorFrame, read_sensor_frame
 
 
 class ViewerPlayback:
@@ -29,7 +31,7 @@ class ViewerPlayback:
             pass
         self.requests.put_nowait(index)
 
-    async def sensor_frames(self):
+    async def sensor_frames(self) -> AsyncIterator[SensorFrame]:
         """Yield requested frames to the capture publisher."""
         while True:
             try:
@@ -43,9 +45,9 @@ class ViewerPlayback:
             self.frame_indices[frame.frame_id] = index
             yield frame
 
-    def receive_scene(self, scene):
-        index = self.frame_indices[scene.title]
-        title = f"{self.scene}  |  frame {index + 1}/{self.total_frames}  ({scene.title[:8]})"
+    def receive_scene(self, scene: Scene) -> None:
+        index = self.frame_indices[scene.frame_id]
+        title = f"{self.scene}  |  frame {index + 1}/{self.total_frames}  ({scene.frame_id[:8]})"
         self.results.put((index, replace(scene, title=title), None))
 
     def report_error(self, error):

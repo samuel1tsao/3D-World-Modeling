@@ -6,35 +6,32 @@ Explore nuScenes in 3D or run capture from the terminal. Each source publishes t
 
 ```mermaid
 flowchart TB
-    C[run_capture] -. starts background tasks .-> P & R & W & I
-    D[nuScenes dataset] -->|Complete frames| P[pipeline / publish_sensor_frames]
-    S[Mock or live readings] --> A[sensors / Match camera, radar and LiDAR]
-    A --> P
+    Main[main] -. selects inference model .-> I
+    C[run_capture] -. creates and starts ModelConsumer .-> M
+    C -. starts background tasks .-> P & R
+    D[nuScenes with optional annotations] --> P[publish_sensor_frames]
+    A[Assembled mock or live frames] --> P
     P -->|SensorFrame| B[FrameBus]
-    B -->|Ordered queue| R[recording / Write frames]
-    B -->|Latest frame| W[world / Build scenes]
-    B -->|Latest frame| I[models / Optional inference]
+    B -->|Ordered queue| R[Recorder consumer]
     R --> L[Frame log and optional export]
-    W --> V[Scene for viewer or terminal]
-    I --> M[Predictions by frame ID]
-    classDef bus fill:#164e63,color:#fff,stroke:#0891b2
-    classDef consumer fill:#dcfce7,color:#14532d,stroke:#16a34a
-    class B bus
-    class R,W,I consumer
+    B -->|Latest frame| M[ModelConsumer.run]
+    M -->|Worker thread| I[ModelInference.predict]
+    I -->|Predicted Scene| W[WorldBuilder.build]
+    M -->|Same SensorFrame| W
+    W -->|Combined Scene with grid| V[Viewer or terminal]
 ```
 
-[`sensors/`](world_model/sensors/) reads or assembles complete frames.
-[`run_capture`](world_model/__main__.py) creates the [FrameBus](world_model/pipeline/pubsub.py)
-and subscribes each consumer before starting the [publisher](world_model/pipeline/publisher.py).
-The publisher queues each frame through the bus. Consumers run as independent asyncio
-tasks and send blocking work to worker threads. When the source ends, the publisher
-closes the bus and `run_capture` waits for consumers to finish queued work.
+[run_capture](world_model/__main__.py) subscribes two consumers before starting the
+[publisher](world_model/pipeline/publisher.py). Each consumer runs as an asyncio task.
+For each accepted frame the [model consumer](world_model/models/consumer.py) calls inference
+and [world building](world_model/world/builder.py) sequentially on one worker thread.
+The recorder uses a separate worker call. When the source ends, the publisher closes
+the bus and capture waits for both queues to drain.
 
-| If inference is busy with F1 when F2 and F3 arrive | What happens |
+| If model processing is busy with F1 when F2 and F3 arrive | What happens |
 | --- | --- |
-| [Recorder](world_model/recording/consumer.py) | Writes F1 → F2 → F3. Overflow stops capture after 100 waiting frames by default. |
-| [World update](world_model/world/consumer.py) | Can display F3 while inference is still processing F1. |
-| [Inference](world_model/models/consumer.py) | Finishes F1 → skips F2 → processes F3. |
+| [Recorder](world_model/recording/consumer.py) | Writes F1, F2 and F3 in order. Overflow stops capture after 100 waiting frames by default. |
+| Model consumer | Finishes F1, drops pending F2 and builds F3. Radar and occupancy stay together. |
 
 ## How the viewer connects
 
@@ -48,7 +45,7 @@ sequenceDiagram
     App->>Capture: Start background capture with optional model
     UI->>Replay: Request frame 12
     Replay->>Capture: Yield SensorFrame 12
-    Capture->>Replay: World consumer queues Scene 12
+    Capture->>Replay: Model consumer queues Scene 12
     UI->>Replay: Timer checks for completed scenes
     Replay-->>UI: Return Scene 12
     UI->>UI: Draw if frame 12 is still selected
@@ -164,16 +161,49 @@ fit within the default 50 ms window, so the third reading completes the frame.
 | After [mounting transform](world_model/geometry/transforms.py) · `lidar_points_xyz_m` | `[1, 0, 2.1]` |
 
 Published arrays are read-only. Models can use both coordinate systems.
-Range limits, LiDAR stride and annotation boxes apply only to the displayed scene.
+Display range and LiDAR stride do not change model inputs. The adapter attaches available labels to `SensorFrame.annotations` before publication.
 
-## Optional inference
+## Model inference and occupancy
 
-Supply a [model backend](world_model/models/interface.py) to enable inference. Both adapters are skeletons.
+`main` calls `select_inference_model` once per run. `run_capture` creates a
+`ModelConsumer` with that model and a `WorldBuilder`, then starts its `run` task.
+For each frame, the consumer runs two synchronous calls on a background worker.
 
-| Adapter | Input | Output |
-| --- | --- | --- |
-| [YOLO + Depth Anything](world_model/models/yolo_depth.py) | RGB image | [Image detections with relative depth](notebooks/image_baseline.py) |
-| [BEVFormer](world_model/models/bevformer.py) | SensorFrame | 3D boxes in rig coordinates |
+```python
+predictions = model.predict(frame) if model else None
+scene = builder.build(frame, predictions)
+```
+
+Both calls use [Scene](world_model/geometry/scene.py). For example, GroundTruth returns a
+scene with one box for each annotated car or other object. [WorldBuilder](world_model/world/builder.py)
+fills their footprints on the grid, then adds camera, radar and LiDAR geometry for display.
+Only predicted geometry fills the grid. The viewer draws both panels from the same scene.
+With no predictions (`None`), it shows the sensors without a grid.
+
+Choose `DEFAULT_MODEL` in [the run defaults](world_model/__main__.py) or override it for one run.
+
+```shell
+python -m world_model --viewer --model ground_truth
+python -m world_model --viewer --model none
+python -m world_model --viewer --model yolo_depth
+```
+
+| Model | What it returns |
+| --- | --- |
+| [ground_truth](world_model/models/ground_truth.py) (default) | Returns annotated 3D boxes without loading weights. A labelled empty frame has an all-unknown grid. Missing annotations leave the grid unavailable. |
+| none | Bypasses inference and shows sensor data. The older flags `--annotations` and `--no-annotations` select ground truth and none respectively. |
+| [yolo_depth](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
+| [bevformer](world_model/models/bevformer.py) | Returns rig-frame boxes. Configure `BEVFORMER_BACKEND` in `__main__.py` with a calibrated predictor before CLI selection. |
+
+YOLO needs `data/weights/yolo11n.pt`. Depth Anything remains available in the
+[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). The viewer uses
+LiDAR for metric depth and loads only the detector.
+
+The right panel shows forward up, cyan radar returns and the white ego vehicle.
+Coral cells are occupied and dark cells are unknown. Radar remains a separate overlay.
+The per-frame grid covers 50 m in each direction at 0.25 m resolution by default.
+Set `DEFAULT_BUILDER = WorldBuilder(grid_range_m=50, cell_size_m=0.25)` to adjust it.
+The viewer crops the display to `--max-range` (45 m by default).
 
 Multi-camera checkpoints require additional calibrated views. Try the interface without weights below.
 
@@ -189,8 +219,11 @@ def inspect_frame(frame):
 main(["--capture", "mock"], model=BEVFormer(inspect_frame))
 ```
 
-Pass `handle_predictions=results.append` to `run_capture` to collect predictions in a list.
-Model failures and mismatched frame IDs are logged and skipped.
+[ModelInference.predict](world_model/models/interface.py) returns a Scene with the input
+frame ID or None. Pass `handle_scene=results.append` to `run_capture` and read
+`results[-1].occupancy_grid` for the matching grid. Passing a model to `main`
+overrides model selection. After a model error or frame mismatch the consumer
+logs the failure and delivers the sensor scene.
 
 ## Record and reopen nuScenes data
 
@@ -228,5 +261,7 @@ flowchart LR
 
 The [recorder](world_model/recording/recorder.py) copies front camera, front radar and roof LiDAR keyframes,
 calibration, poses and map data. It rebuilds sample links and excludes intermediate sweeps.
+Recordings contain raw sensor inputs and omit ground-truth annotations. Replay supports
+sensor visualization and models that use those inputs.
 The validation log records sample checks, timestamp checks and write failures when writable.
 Only successful exports publish the version folder. Mock and live disk encoding remain pending.

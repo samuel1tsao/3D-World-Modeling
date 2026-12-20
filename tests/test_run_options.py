@@ -6,6 +6,12 @@ from world_model import __main__ as app
 
 
 class RunOptionsTests(TestCase):
+    def test_model_override_applies_once(self):
+        with patch.multiple(app, DEFAULT_MODEL="ground_truth", BEVFORMER_BACKEND=lambda frame: []):
+            self.assertIsNone(app.select_inference_model(app.parse_args(["--model", "none"]).model))
+            self.assertIsInstance(app.select_inference_model(app.parse_args(["--model", "bevformer"]).model), app.BEVFormer)
+            self.assertIsInstance(app.select_inference_model(app.parse_args([]).model), app.GroundTruth)
+
     def test_default_launch_opens_viewer_after_one_off_capture(self):
         self.assertEqual(app.parse_args(["--capture", "nuscenes"]).mode, "nuscenes")
         self.assertEqual(app.parse_args([]).mode, "viewer")
@@ -34,12 +40,12 @@ class RunOptionsTests(TestCase):
     def test_viewer_override_ignores_capture_defaults(self):
         with patch.multiple(
             app, DEFAULT_MODE="mock", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=Path("exports/drive"),
-            DEFAULT_SHOW_ANNOTATIONS=False, DEFAULT_START_FRAME=12,
+            DEFAULT_MODEL="none", DEFAULT_START_FRAME=12,
         ):
             viewer = app.parse_args(["--viewer", "--annotations"])
 
         self.assertEqual(viewer.mode, "viewer")
         self.assertEqual(viewer.frame, 12)
-        self.assertTrue(viewer.annotations)
+        self.assertEqual(viewer.model, "ground_truth")
         self.assertIsNone(viewer.record_to)
         self.assertIsNone(viewer.count)

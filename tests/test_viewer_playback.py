@@ -7,13 +7,15 @@ from unittest.mock import patch
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 
-from world_model import Scene
+from world_model import PointCloud, Scene
 from world_model.__main__ import main
 from world_model.models import BEVFormer
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.viewer import SceneViewer, ViewerPlayback
+from world_model.world.occupancy import rasterize
 
 
 class ViewerPlaybackTests(unittest.TestCase):
@@ -26,11 +28,32 @@ class ViewerPlaybackTests(unittest.TestCase):
             self.assertEqual(playback.requests.get_nowait(), 1)
             capture.assert_not_called()
 
+    def test_grid_and_radar_align_and_clear_on_missing_occupancy(self):
+        playback = ViewerPlayback(None, "test", 2)
+        playback.frame_indices = {"a": 0, "b": 1}
+        viewer = SceneViewer(playback, 2)
+        self.addCleanup(plt.close, viewer.fig)
+        self.addCleanup(viewer.on_close, None)
+        radar = PointCloud([[2.5, 1.5, 0]], label="Custom radar label", sensor="radar")
+        scene = Scene(points=(radar,))
+        predictions = Scene(points=(PointCloud([[2.5, 1.5, 0]]),))
+        grid = rasterize(predictions, 4, 1)
+        playback.receive_scene(replace(scene, frame_id="a", occupancy_grid=grid))
+        viewer.display_completed_scenes()
+        axis = viewer.grid_ax
+        np.testing.assert_allclose(axis.collections[0].get_offsets(), [[-1.5, 2.5]])
+        np.testing.assert_array_equal(np.argwhere(axis.images[0].get_array()), [[6, 2]])
+        viewer.render_frame(1)
+        playback.receive_scene(replace(scene, frame_id="b"))
+        viewer.display_completed_scenes()
+        self.assertEqual(len(axis.images), 0)
+        self.assertEqual(viewer.displayed_frame, 1)
+
     def test_repeated_seek_can_deliver_the_same_sample_twice(self):
         playback = ViewerPlayback(None, "test", 3)
         playback.frame_indices["sample-1"] = 1
         for _ in range(2):
-            playback.receive_scene(Scene(title="sample-1"))
+            playback.receive_scene(Scene(frame_id="sample-1", title="display only"))
             index, _, error = playback.results.get_nowait()
             self.assertEqual(index, 1)
             self.assertIsNone(error)

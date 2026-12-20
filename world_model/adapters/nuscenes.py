@@ -7,23 +7,15 @@ from pathlib import Path
 
 import numpy as np
 
-from world_model import Box3D, Camera, PointCloud, Scene
+from world_model import Camera, PointCloud, Scene
 from world_model.geometry.transforms import camera_pose_in_rig
 
 from .sensor_frames import (
     FrameAnnotations,
     SensorFrame,
-    read_frame_annotations,
     read_sensor_frame,
     scene_frame_count,
 )
-
-
-def _filter_points_by_range(points_xyz_m: np.ndarray, max_range_m: float | None) -> np.ndarray:
-    if max_range_m is None or len(points_xyz_m) == 0:
-        return points_xyz_m
-    distances_m = np.linalg.norm(points_xyz_m[:, :2], axis=1)
-    return points_xyz_m[distances_m <= max_range_m]
 
 
 def scene_from_sensor_frame(
@@ -56,24 +48,22 @@ def scene_from_sensor_frame(
         label="Front camera",
     )
 
-    # Ground-truth 3D boxes are optional (empty when viewing raw sensor data only).
-    objects = (annotations.objects or ()) if annotations is not None else ()
+    boxes = annotations.boxes() if annotations is not None else ()
     if max_range_m is not None:
-        objects = tuple(
-            obj for obj in objects if np.linalg.norm(obj.rig_position_m[:2]) <= max_range_m
-        )
-    boxes = tuple(Box3D(obj.rig_corners_m, label=obj.category) for obj in objects)
+        boxes = tuple(box for box in boxes if np.linalg.norm(box.corners_m.mean(axis=0)[:2]) <= max_range_m)
 
-    lidar_xyz = _filter_points_by_range(frame.lidar_points_xyz_m, max_range_m)[::lidar_stride]
-    radar_xyz = _filter_points_by_range(frame.radar_points_xyz_m, max_range_m)
-    points = (
-        PointCloud(lidar_xyz, label="LiDAR returns"),
-        PointCloud(radar_xyz, label="Radar detections"),
-    )
+    lidar = PointCloud(frame.lidar_points_xyz_m, label="LiDAR returns", sensor="lidar")
+    radar = PointCloud(frame.radar_points_xyz_m, label="Radar detections", sensor="radar")
+    if max_range_m is not None:
+        lidar = lidar.within_range(max_range_m)
+        radar = radar.within_range(max_range_m)
+    if lidar_stride > 1:
+        lidar = PointCloud(lidar.xyz_m[::lidar_stride], label=lidar.label, sensor="lidar")
 
     return Scene(
+        frame_id=frame.frame_id,
         boxes=boxes,
-        points=points,
+        points=(lidar, radar),
         cameras=(camera,),
         title=title or frame.frame_id,
     )
@@ -104,7 +94,7 @@ def load_nuscenes_frame(
     """Read one nuScenes keyframe (and optional annotations) and adapt it into a Scene."""
     total = scene_frame_count(dataset, scene_name)
     frame = read_sensor_frame(dataset, scene_name, frame_index)
-    annotations = read_frame_annotations(dataset, scene_name, frame_index) if include_annotations else None
+    annotations = frame.annotations if include_annotations else None
     title = f"{scene_name}  |  frame {frame_index + 1}/{total}  ({frame.frame_id[:8]})"
     return scene_from_sensor_frame(
         frame,

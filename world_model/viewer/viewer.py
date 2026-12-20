@@ -6,6 +6,7 @@ from matplotlib.widgets import Button, Slider
 
 from world_model import Pose
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
+from world_model.rendering.occupancy import draw_occupancy
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 
 
@@ -27,12 +28,12 @@ NUSCENES_BOX_STYLES = {
 }
 NUSCENES_POINT_STYLES = {
     "LiDAR returns": PointStyle(color="#477663", size=3.0),
+    "Occupied points": PointStyle(color="#ff7969", size=18.0),
     "Radar detections": PointStyle(color="#be3048", size=24.0),
 }
 NUSCENES_CAMERA_STYLES = {
     "Front camera": CameraStyle(color="#176b93", frustum_distance_m=20.0),
 }
-
 
 
 class SceneViewer:
@@ -49,8 +50,10 @@ class SceneViewer:
         self.updating_slider = False
         span = max_range_m if max_range_m is not None else 60.0
         self.pov = Pose([-span * 0.7, -span * 0.35, span * 0.45], [span * 0.7, span * 0.35, -span * 0.35])
-        self.fig = plt.figure(figsize=(11, 8))
-        self.ax = self.fig.add_axes([0.04, 0.13, 0.92, 0.77], projection="3d", proj_type="persp")
+        self.span = span
+        self.fig = plt.figure(figsize=(14, 8))
+        self.grid_ax = self.fig.add_axes([.615, .24, .36, .63])
+        self.ax = self.fig.add_axes([0.01, 0.13, 0.55, 0.77], projection="3d", proj_type="persp")
         self.backend = MatplotlibDrawingBackend(axis=self.ax, limits=((-span, span), (-span, span), (-2.0, 12.0)), preserve_view=True)
         slider_ax = self.fig.add_axes([0.14, 0.065, 0.72, 0.03])
         self.slider = Slider(slider_ax, "Frame", 0, total_frames - 1, valinit=start_frame, valstep=1, valfmt="%0.0f")
@@ -97,6 +100,7 @@ class SceneViewer:
                 self.fig.suptitle(f"Playback failed: {error}")
                 self.fig.canvas.draw_idle()
             elif index == self.frame:
+                draw_occupancy(self.grid_ax, scene, self.span)
                 draw_scene(scene, self.backend, pov=self.pov, box_styles=NUSCENES_BOX_STYLES,
                            point_styles=NUSCENES_POINT_STYLES, camera_styles=NUSCENES_CAMERA_STYLES)
                 self.displayed_frame = index

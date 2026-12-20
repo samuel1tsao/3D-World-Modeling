@@ -7,7 +7,8 @@ from unittest.mock import patch
 import numpy as np
 
 from world_model.__main__ import run_capture
-from world_model.adapters import SensorFrame, scene_from_sensor_frame
+from world_model.adapters import SensorFrame
+from world_model.world.builder import WorldBuilder
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
@@ -25,7 +26,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         await run_capture(assemble_sensor_frames(mock_sensor_readings(1)), recorded.append, scenes.append)
         frame, = recorded
         self.assertIsInstance(frame, SensorFrame)
-        self.assertEqual(scenes[0].title, frame.frame_id)
+        self.assertEqual(scenes[0].frame_id, frame.frame_id)
         self.assertEqual(frame.capture_timestamps_us["lidar"], 8000)
         np.testing.assert_allclose(scenes[0].points[0].xyz_m, [[1, 0, 2.1]])
         np.testing.assert_allclose(scenes[0].points[1].xyz_m, [[3, 0, .6]])
@@ -108,15 +109,16 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             if len(recorded) == 3:
                 recorded_all.set()
 
-        def slow_scene(frame):
-            building.set()
-            self.assertTrue(recorded_all.wait(2))
-            return scene_from_sensor_frame(frame)
+        class SlowBuilder(WorldBuilder):
+            def build(builder, frame, predictions):
+                building.set()
+                self.assertTrue(recorded_all.wait(2))
+                return super().build(frame, predictions)
 
-        skipped = await run_capture(source(), record, scenes.append, build_scene=slow_scene)
+        skipped = await run_capture(source(), record, scenes.append, builder=SlowBuilder())
         self.assertEqual(skipped, 1)
         self.assertEqual(recorded, [first.frame_id, "second", "third"])
-        self.assertEqual([scene.title for scene in scenes], [first.frame_id, "third"])
+        self.assertEqual([world.frame_id for world in scenes], [first.frame_id, "third"])
 
     async def test_source_error_drains_frames(self):
         async def source():
@@ -126,7 +128,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         recorded, scenes = [], []
         with self.assertRaisesRegex(OSError, "disconnected"):
             await run_capture(source(), recorded.append, scenes.append)
-        self.assertEqual(recorded[0].frame_id, scenes[0].title)
+        self.assertEqual(recorded[0].frame_id, scenes[0].frame_id)
 
     async def test_failed_writer_stops_idle_source(self):
         async def source():

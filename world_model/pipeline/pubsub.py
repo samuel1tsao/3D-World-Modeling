@@ -94,6 +94,12 @@ class FrameBus:
         for matrix in (frame.sensor_to_rig or {}).values():
             matrix.setflags(write=False)
 
+        if frame.annotations is not None:
+            for obj in frame.annotations.objects or ():
+                for value in vars(obj).values():
+                    if isinstance(value, np.ndarray):
+                        value.setflags(write=False)
+
         failed = []
         # A failed subscription removes itself during delivery.
         for sub in tuple(self._subscriptions.values()):

@@ -195,8 +195,15 @@ python -m world_model --viewer --model yolo_depth
 | [yolo_depth](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
 | [bevformer](world_model/models/bevformer.py) | Returns rig-frame boxes. Configure `BEVFORMER_BACKEND` in `__main__.py` with a calibrated predictor before CLI selection. |
 
-YOLO needs `data/weights/yolo11n.pt`. Depth Anything remains available in the
-[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). The viewer uses
+YOLO needs `data/weights/yolo11n.pt`. Git ignores it, so download it once from the
+repository root. Ultralytics creates the folder and saves the file there.
+
+```sh
+python -c "from ultralytics import YOLO; YOLO('data/weights/yolo11n.pt')"
+```
+
+Depth Anything remains available in the
+[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). `yolo_depth` uses
 LiDAR for metric depth and loads only the detector.
 
 The right panel shows forward up, cyan radar returns and the white ego vehicle.

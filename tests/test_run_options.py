@@ -6,6 +6,10 @@ from world_model import __main__ as app
 
 
 class RunOptionsTests(TestCase):
+    def test_default_launch_opens_viewer_after_one_off_capture(self):
+        self.assertEqual(app.parse_args(["--capture", "nuscenes"]).mode, "nuscenes")
+        self.assertEqual(app.parse_args([]).mode, "viewer")
+
     def test_replay_defaults_to_recording_root(self):
         with patch.object(app, "DEFAULT_MODE", "replay"):
             self.assertEqual(app.parse_args([]).replay, app.RECORDING_ROOT)

@@ -38,7 +38,7 @@ from world_model.world.consumer import update_world_from_sensor_frames
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Run defaults. Command-line options override these for one run.
-DEFAULT_MODE = "nuscenes"  # "nuscenes" records a new run. "replay" opens a saved run.
+DEFAULT_MODE = "viewer"  # "viewer" opens nuScenes. "nuscenes" records. "replay" opens a saved run.
 CAPTURE_SOURCES = ("mock", "nuscenes", "live")  # Live hardware adapter pending.
 
 # nuScenes input

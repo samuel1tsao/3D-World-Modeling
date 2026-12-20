@@ -116,11 +116,15 @@ To list Test scenes, replace `v1.0-trainval` with `v1.0-test` in the first comma
 
 ### Configure a run
 
-Edit the run defaults at the top of [world_model/__main__.py](world_model/__main__.py)
-and run `python -m world_model` or start the file from your editor.
+Run `python -m world_model` or start [world_model/__main__.py](world_model/__main__.py)
+from your editor. The default `"viewer"` mode opens nuScenes paused on the first frame.
+Press Space to play or pause, or use the arrow keys to step through frames.
+
+Use `python -m world_model --capture nuscenes` to record without opening the viewer.
+You can also edit the run defaults at the top of the file.
 With `DEFAULT_MODE = "nuscenes"` and `DEFAULT_RECORD_TO = None`, each Run saves a new
 timestamped folder and prints its path in the terminal. Use `python -m world_model --replay`
-to view the latest completed run without changing the recording default.
+to view the latest completed run without changing your defaults.
 Set `DEFAULT_MODE` to `"viewer"`, `"replay"`, `"synthetic"`, `"list-scenes"`, `"mock"` or `"nuscenes"`.
 The `"live"` adapter is still pending.
 

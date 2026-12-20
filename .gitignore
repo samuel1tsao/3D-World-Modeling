@@ -1,6 +1,7 @@
 # Datasets and generated exports
 data/
 exports/
+/recorder/
 runs/
 *.pt
 

@@ -1,10 +1,20 @@
 # Repository guidance
 
 - Keep README.md current when changes affect the project's architecture, data flow, setup, or usage.
+- Lead architecture explanations with a compact Mermaid diagram. Show who starts each component, where data flows and which work runs in the background. Use short captions or tables for details the diagram leaves out.
 - Group related behavior into cohesive modules, classes and functions. Keep sensor delivery, sensor processing and UI responsibilities easy to follow independently.
 - Use consistent domain names in plans, code and diagrams. Explain non-obvious decisions and handoffs between background work and synchronous calls with short comments.
 - Organize changes into small, digestible units that are easy to review. Explain the purpose and verification of each change.
 - Review changes for readability, correctness, and consistency with the surrounding code before presenting them.
+
+## Architecture checks
+
+- Compare function signatures and dependency ownership with the README diagrams.
+  Keep recorder and model setup out of the viewer and playback controls.
+- Verify that creating the viewer starts no consumers, capture runs without a
+  viewer, and recording and world updates work with inference disabled.
+- Stall one consumer in a test and verify the others keep processing frames.
+  Check that each queue follows its documented overflow policy.
 
 ## Self-explanatory code
 

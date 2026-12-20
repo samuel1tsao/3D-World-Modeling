@@ -1,118 +1,124 @@
 # 3D World Modeling
 
-Use Python 3.11 and install the dependencies with `python -m pip install -r requirements.txt`.
-Run `python -m world_model --capture mock` to see one mock frame reach the recorder and world consumer.
-The recorder logs every frame, including its ID, timestamps, array shapes and
-calibration. The world consumer prints the scene ID. Add `--record-to exports/drive`
-to save a replayable nuScenes recording. The current writer supports copying
-original nuScenes captures. Writing mock or live captures requires a sensor file
-and pose encoder and currently reports that limitation.
+Explore nuScenes in 3D or run capture from the terminal. Each source publishes the same **`SensorFrame`** event.
+
+## Architecture
 
 ```mermaid
-flowchart LR
-    A[Mock readings] --> R[Match camera, radar and LiDAR]
-    R -->|SensorFrame| B[Frame bus]
-    N[nuScenes reader] -->|SensorFrame| B
-    B -->|Ordered queue| D[Write frame]
-    B -->|Latest frame| W[Build 3D scene]
-    W --> UI[Viewer]
-    B -->|Latest frame| M[Optional inference]
-    M --> P[Predictions by frame ID]
-```
-
-[The frame assembler](world_model/sensors/frame_assembly.py) validates and matches mock readings.
-It copies borrowed buffers before the sensor can reuse them. Missing or invalid
-readings raise warnings. A periodic check expires incomplete captures even
-when the sensor goes quiet.
-
-For a new reader, start with `assemble_sensor_frames` in
-[frame_assembly.py](world_model/sensors/frame_assembly.py).
-Its `combined_sensor_readings` input is one async iterable of `SensorReading`
-objects from all three channels. The mock generator in `sensor_stream.py`
-supplies them in sequence. A hardware adapter must combine device input into
-this stream before calling the assembler.
-Each iteration calls `FrameWorker.add_sensor_reading` immediately. The worker keeps one
-pending reading per channel. With camera at 1,000,000 µs, radar at
-1,003,000 µs and LiDAR at 1,008,000 µs, the 8,000 µs span fits the default
-50,000 µs limit. The third call returns a frame and clears the pending readings.
-`assemble_sensor_frames` yields that frame to `run_capture`.
-
-When the source waits for input, an async task on the same event loop checks for
-expired readings. It sleeps between checks. The check runs every 100 ms by default and removes readings that
-have waited at least one second. Capture timestamps determine matching.
-Elapsed time on the loop clock determines expiry. Ending iteration cancels
-the task and reports any remaining readings.
-
-`read_nuscenes_frames` in [nuscenes_source.py](world_model/sensors/nuscenes_source.py)
-takes a different path. The nuScenes adapter already returns
-a complete frame for each sample. Replay loads each sample on a worker thread
-and yields it to the same `run_capture` caller.
-
-The capture command selects its source with `--capture mock`, `--capture
-nuscenes` or `--capture live`. The [live adapter](world_model/sensors/live_source.py)
-defines the hardware integration point. It currently reports that live sensors
-are unconfigured. Implement it to yield a combined stream of `SensorReading`
-objects from the camera, radar and LiDAR.
-
-## One frame, independent consumers
-
-[run_capture](world_model/__main__.py) starts one task per subscriber, then starts
-the [publisher](world_model/sensors/publisher.py). On the capture loop,
-`FrameBus.publish` puts the same frame into each [queue](world_model/pubsub.py)
-without waiting for processing. Each task sends its blocking work to a worker thread.
-
-| Subscriber | Work | When the queue fills |
-| --- | --- | --- |
-| [Recorder](world_model/sensors/consumers.py) | Call `write_sensor_frame(frame)` in order | Stop capture and report incomplete recording after 100 waiting frames by default |
-| [World](world_model/sensors/consumers.py) | Build a scene, then call `handle_scene(scene)` | Replace the waiting frame with the latest |
-| [Inference](world_model/models/consumer.py) | Call `model.predict(frame)`, then optionally `handle_predictions(predictions)` | Replace the waiting frame with the latest |
-
-The two callbacks run on the capture loop and should return quickly. If inference
-is busy with F1 when F2 and F3 arrive, it processes F3 next. Recording still gets
-all three. The world has its own queue and can display F3 before F1 predictions
-arrive. On normal shutdown, capture waits for all active consumers to drain.
-
-## Exploration and live capture
-
-[`main`](world_model/__main__.py) creates the [viewer](world_model/viewer.py)
-on the Matplotlib thread. It separately starts capture on a background thread
-and waits for the consumers to finish when the window closes.
-
-```mermaid
-flowchart LR
-    UI[Viewer] -->|Request frame| P[Dataset playback]
+flowchart TB
+    D[nuScenes dataset] -->|Complete frames| P[publish_sensor_frames]
+    S[Mock or live readings] --> A[Match camera, radar and LiDAR]
+    A --> P
     P -->|SensorFrame| B[FrameBus]
-    B --> R[Recorder]
-    B --> I[Optional inference]
-    B --> W[World update]
-    W -->|Scene| Q[Display queue]
-    Q -->|UI timer| UI
+    B -->|Ordered queue| R[Recorder]
+    B -->|Latest frame| W[World update]
+    B -->|Latest frame| I[Optional inference]
+    R --> L[Frame log and optional export]
+    W --> V[Scene for viewer or terminal]
+    I --> M[Predictions by frame ID]
+    classDef bus fill:#164e63,color:#fff,stroke:#0891b2
+    classDef consumer fill:#dcfce7,color:#14532d,stroke:#16a34a
+    class B bus
+    class R,W,I consumer
 ```
 
-The [playback adapter](world_model/viewer_playback.py) handles frame requests
-and queues completed scenes. Only the inference consumer receives the model
-from `run_capture`.
+[`run_capture`](world_model/__main__.py) subscribes each consumer before starting the
+[publisher](world_model/sensors/publisher.py). [FrameBus](world_model/pubsub.py) queues the same frame for each task. Blocking work runs on worker threads.
 
-Live capture uses the same consumers as frames arrive. The live hardware adapter
-is currently unconfigured and the capture command runs without a graphical
-viewer. A live display can subscribe to world updates without playback controls.
+| If inference is busy with F1 when F2 and F3 arrive | What happens |
+| --- | --- |
+| [Recorder](world_model/sensors/consumers.py) | Writes F1 → F2 → F3. Overflow stops capture after 100 waiting frames by default. |
+| [World update](world_model/sensors/consumers.py) | Can display F3 while inference is still processing F1. |
+| [Inference](world_model/models/consumer.py) | Finishes F1 → skips F2 → processes F3. |
 
-## Shared geometry
+## How the viewer connects
 
-Both readers use [transform_points](world_model/geometry/transforms.py) to
-convert sensor coordinates into rig coordinates once per frame. For example,
-the mock LiDAR measures `[1, 0, 0]` m in `raw_lidar_points_xyz_m`. Its mounting
-height adds 2.1 m, so `lidar_points_xyz_m` contains `[1, 0, 2.1]` m.
-The same convention applies to radar. Published arrays are read-only.
+```mermaid
+sequenceDiagram
+    participant App as main
+    participant UI as SceneViewer
+    participant Replay as ViewerPlayback
+    participant Capture as run_capture
+    App->>UI: Create controls on the UI thread
+    App->>Capture: Start background capture with optional model
+    UI->>Replay: Request frame 12
+    Replay->>Capture: Yield SensorFrame 12
+    Capture->>Replay: World consumer queues Scene 12
+    UI->>Replay: Timer checks for completed scenes
+    Replay-->>UI: Return Scene 12
+    UI->>UI: Draw if frame 12 is still selected
+    UI->>Replay: Close playback
+    Capture-->>App: Finish queued work and exit
+```
 
-Models can use the RGB image, sensor coordinates, full rig points or shared
-helpers such as `camera_pose_in_rig` and `project_points`. Only scene construction
-applies viewer range limits, LiDAR stride and optional annotation boxes.
+The [viewer](world_model/viewer.py) sends frame requests and draws scenes.
+[Playback](world_model/viewer_playback.py) handles the handoff. Only the inference consumer calls the model.
 
-## Optional prediction models
+| Mode | What advances the source | Display |
+| --- | --- | --- |
+| Explore nuScenes | Space to play or pause, arrows to step, slider to seek | Interactive 3D viewer |
+| Capture mock or nuScenes | Source yields frames automatically | Terminal |
+| Live capture | Hardware pushes readings | Terminal only. [Hardware adapter](world_model/sensors/live_source.py) pending. |
 
-Supply a [PredictionModel](world_model/models/interface.py) to enable the third
-subscription. This example exercises the interface without downloading weights.
+## Quick start
+
+Use Python 3.11 and install dependencies with `python -m pip install -r requirements.txt`.
+
+| Try it | Command |
+| --- | --- |
+| Trace one frame through recording and world update | `python -m world_model --capture mock` |
+| Open a synthetic 3D scene without a dataset | `python -m world_model --synthetic` |
+| Explore nuScenes mini from `data/nuscenes` | `python -m world_model --viewer --scene scene-0061` |
+
+### Configure a run
+
+Edit the run defaults at the top of [world_model/__main__.py](world_model/__main__.py)
+and run `python -m world_model` or start the file from your editor.
+With `DEFAULT_MODE = "nuscenes"` and `DEFAULT_RECORD_TO = None`, each Run saves a new
+timestamped folder and prints its path in the terminal. Use `python -m world_model --replay`
+to view the latest completed run without changing the recording default.
+Set `DEFAULT_MODE` to `"viewer"`, `"replay"`, `"synthetic"`, `"list-scenes"`, `"mock"` or `"nuscenes"`.
+The `"live"` adapter is still pending.
+
+For example, set `DEFAULT_MODE = "mock"` and `DEFAULT_COUNT = 3` to capture three mock frames.
+Run `python -m world_model --viewer --frame 12` to open the viewer at frame 12
+for one run. The viewer ignores `DEFAULT_COUNT` and `DEFAULT_RECORD_TO`.
+
+## How readings become one frame
+
+```mermaid
+flowchart LR
+    C[Camera at 0 ms] --> R[Radar at 3 ms]
+    R --> L[LiDAR at 8 ms]
+    L --> T{All three within 50 ms?}
+    T -->|Yes| F[Yield SensorFrame]
+    T -->|No| W[Wait for a matching reading]
+```
+
+The [assembler](world_model/sensors/frame_assembly.py) reads one combined stream, in any channel order.
+It copies device buffers and checks every 100 ms for readings waiting at least one second.
+[nuScenes](world_model/sensors/nuscenes_source.py) already provides complete samples.
+
+### Shared geometry
+
+| Mock LiDAR point | Coordinates in meters |
+| --- | --- |
+| Sensor measurement · `raw_lidar_points_xyz_m` | `[1, 0, 0]` |
+| After [mounting transform](world_model/geometry/transforms.py) · `lidar_points_xyz_m` | `[1, 0, 2.1]` |
+
+Published arrays are read-only. Models can use both coordinate systems.
+Range limits, LiDAR stride and annotation boxes apply only to the displayed scene.
+
+## Optional inference
+
+Supply a [model backend](world_model/models/interface.py) to enable inference. Both adapters are skeletons.
+
+| Adapter | Input | Output |
+| --- | --- | --- |
+| [YOLO + Depth Anything](world_model/models/yolo_depth.py) | RGB image | [Image detections with relative depth](notebooks/image_baseline.py) |
+| [BEVFormer](world_model/models/bevformer.py) | SensorFrame | 3D boxes in rig coordinates |
+
+Multi-camera checkpoints require additional calibrated views. Try the interface without weights below.
 
 ```python
 from world_model.__main__ import main
@@ -126,45 +132,44 @@ def inspect_frame(frame):
 main(["--capture", "mock"], model=BEVFormer(inspect_frame))
 ```
 
-- [YoloDepthAnything](world_model/models/yolo_depth.py) accepts a function
-  that takes the RGB array and returns image detections with relative depth.
-  [The notebook baseline](notebooks/image_baseline.py) demonstrates that computation.
-- [BEVFormer](world_model/models/bevformer.py) accepts a function that takes
-  a `SensorFrame` and returns `Box3D` objects in rig coordinates in meters.
-  A multi-camera backend still needs additional calibrated views from the reader.
-
-Both adapters are skeletons. Supply a loaded backend in Python. The default
-command leaves inference disabled. To collect results, pass
-`handle_predictions=results.append` to `run_capture` with an empty list named
-`results`. Each `Predictions` carries the input frame ID. Model errors and
-mismatched IDs are logged and skipped. The viewer receives only scenes.
+Pass `handle_predictions=results.append` to `run_capture` to collect predictions in a list.
+Model failures and mismatched frame IDs are logged and skipped.
 
 ## Record and reopen nuScenes data
 
-Place nuScenes mini in `data/nuscenes`. Choose a new output directory.
+Place nuScenes mini in `data/nuscenes`. Capture three frames and open the latest completed recording.
 
 ```shell
-python -m world_model --capture nuscenes --scene scene-0061 --count 3 --record-to exports/drive
-python -m world_model --data-root exports/drive --version v1.0-test --scene scene-0061
+python -m world_model --capture nuscenes --scene scene-0061 --count 3
+python -m world_model --replay
 ```
 
-[The recorder](world_model/sensors/recording.py) uses the sample ID to copy
-the original front camera, front radar and roof LiDAR keyframes. It preserves
-calibration, poses and the map, then rebuilds the sample links. The result
-uses the unannotated `v1.0-test` layout and excludes intermediate sweeps.
-`validation.jsonl` records sample and timestamp checks and write failures
-when the disk is writable. Only a successful run publishes the version folder.
+Each nuScenes capture creates `recorder/YYYY_MM_DD_HHMMSS/` under the project root
+using local time. Runs started in the same second get suffixes like `_1`.
+Capture prints the exact replay command. To revisit a particular run, use its folder name
+in place of the example below.
 
-This writer requires the original nuScenes dataset. Mock readings exercise
-frame delivery in memory. Live hardware recording still needs original sensor
-files and pose metadata.
+```shell
+python -m world_model --replay recorder/2026_12_20_090405 --frame 1
+```
 
-## Viewer
+Replay reads the recorded scene automatically. Press Space to play or pause.
+To replay from your editor, set `DEFAULT_MODE = "replay"` in
+[the run defaults](world_model/__main__.py). Leave `DEFAULT_REPLAY_FROM = RECORDING_ROOT`
+to open the latest completed run, or set `DEFAULT_REPLAY_FROM = RECORDING_ROOT / "2026_12_20_090405"`
+to pin a specific recording. Running `--replay` without a path always opens the latest run.
+For a custom output path, capture with `--record-to exports/drive` and reopen with
+`--replay exports/drive`. Automatic selection only scans timestamped folders under `RECORDING_ROOT`.
 
-Run `python -m world_model --synthetic` without a dataset, or
-`python -m world_model` for nuScenes mini. Use Space to play or pause,
-the arrow keys to step, and the slider to seek. The interactive viewer still
-requests frames from the shared capture pipeline. The recording consumer logs
-each loaded frame to the terminal. The world consumer builds scenes in the
-background and the UI draws completed scenes on the Matplotlib thread. Playback
-waits for the current scene before advancing, and seeking selects a new frame.
+```mermaid
+flowchart LR
+    S[nuScenes keyframes] --> R[Recorder]
+    R --> D[Unannotated v1.0-test dataset]
+    D --> V[Reopen in viewer]
+    R --> L[validation.jsonl]
+```
+
+The [recorder](world_model/sensors/recording.py) copies front camera, front radar and roof LiDAR keyframes,
+calibration, poses and map data. It rebuilds sample links and excludes intermediate sweeps.
+The validation log records sample checks, timestamp checks and write failures when writable.
+Only successful exports publish the version folder. Mock and live disk encoding remain pending.

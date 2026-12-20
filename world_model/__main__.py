@@ -30,16 +30,37 @@ from world_model.adapters import SensorFrame
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.live_source import read_live_sensor_readings
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
-from world_model.sensors.recording import NuScenesRecorder
+from world_model.sensors.recording import RECORDING_VERSION, NuScenesRecorder, latest_recording
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 from world_model.viewer import SceneViewer
 from world_model.viewer_playback import ViewerPlayback
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+# Run defaults. Command-line options override these for one run.
+DEFAULT_MODE = "nuscenes"  # "nuscenes" records a new run. "replay" opens a saved run.
+CAPTURE_SOURCES = ("mock", "nuscenes", "live")  # Live hardware adapter pending.
+
+# nuScenes input
 DEFAULT_DATA_ROOT = PROJECT_ROOT / "data" / "nuscenes"
 DEFAULT_VERSION = "v1.0-mini"
-DEFAULT_SCENE = "scene-0061"
+DEFAULT_SCENE = "scene-0061"  # Scene name or token
+
+# Viewer
+DEFAULT_START_FRAME = 0  # Zero-based keyframe index
+DEFAULT_SHOW_ANNOTATIONS = True
+DEFAULT_MAX_RANGE_M = 45.0  # 0 disables cropping
+DEFAULT_LIDAR_STRIDE = 4  # Keep every Nth point
+DEFAULT_FPS = 2.0
+
+# Capture
+DEFAULT_COUNT: int | None = None  # None means one mock frame or the whole nuScenes scene.
+RECORDING_ROOT = PROJECT_ROOT / "recorder"
+DEFAULT_RECORD_TO: Path | None = None  # None creates a timestamped folder for nuScenes.
+DEFAULT_REPLAY_FROM = RECORDING_ROOT  # Latest completed recording, or append / "YYYY_MM_DD_HHMMSS" to pin one.
+DEFAULT_RECORDER_CAPACITY = 100  # Queued frames, also used by the viewer
+
 
 def run_synthetic_demo() -> None:
     """Display a minimal synthetic scene without requiring nuScenes data."""
@@ -60,24 +81,47 @@ def run_synthetic_demo() -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run the 3D world model or capture sensor frames.")
-    parser.add_argument("--scene", default=DEFAULT_SCENE, help=f"nuScenes scene name or token (default: {DEFAULT_SCENE})")
-    parser.add_argument("--frame", type=int, default=0, help="Starting keyframe index (default: 0)")
+    parser = argparse.ArgumentParser(
+        description=f"Run the 3D world model or capture sensor frames (default mode: {DEFAULT_MODE}).",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--viewer", dest="mode", action="store_const", const="viewer", help="Explore nuScenes")
+    mode.add_argument("--replay", nargs="?", type=Path, metavar="FOLDER", const=RECORDING_ROOT,
+                      help="View a recording folder (omit FOLDER for the latest completed capture)")
+    mode.add_argument("--list-scenes", dest="mode", action="store_const", const="list-scenes",
+                      help="List available scenes in the dataset and exit")
+    mode.add_argument("--synthetic", dest="mode", action="store_const", const="synthetic",
+                      help="Show the simple synthetic scene instead of nuScenes")
+    mode.add_argument("--capture", dest="mode", choices=CAPTURE_SOURCES,
+                      help="Run the background recorder and world processor")
+    parser.set_defaults(mode=DEFAULT_MODE)
+
+    parser.add_argument("--scene", default=DEFAULT_SCENE, help="nuScenes scene name or token (default: %(default)s)")
+    parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
-    parser.add_argument("--version", default=DEFAULT_VERSION, help=f"nuScenes dataset version (default: {DEFAULT_VERSION})")
-    parser.add_argument("--no-annotations", action="store_true", help="Display raw sensor data without ground-truth boxes")
-    parser.add_argument("--max-range", type=float, default=45.0,
-                        help="Crop points and boxes within this horizontal radius in meters (0 = no crop, default: 45)")
-    parser.add_argument("--lidar-stride", type=int, default=4,
-                        help="Keep every Nth LiDAR point for smoother 3D interaction (default: 4)")
-    parser.add_argument("--fps", type=float, default=2.0, help="Playback frames per second (default: 2.0)")
-    parser.add_argument("--list-scenes", action="store_true", help="List available scenes in the dataset and exit")
-    parser.add_argument("--synthetic", action="store_true", help="Show the simple synthetic scene instead of nuScenes")
-    parser.add_argument("--capture", choices=("mock", "nuscenes", "live"),
-                        help="Run the background recorder and world processor")
+    parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
+    parser.add_argument("--annotations", action=argparse.BooleanOptionalAction, default=DEFAULT_SHOW_ANNOTATIONS,
+                        help="Display ground-truth boxes (default: %(default)s)")
+    parser.add_argument("--max-range", type=float, default=DEFAULT_MAX_RANGE_M,
+                        help="Horizontal crop radius in meters (0 = no crop, default: %(default)s)")
+    parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
+                        help="Keep every Nth LiDAR point (default: %(default)s)")
+    parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Playback frames per second (default: %(default)s)")
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.replay is not None:
+        args.mode = "replay"
+    elif args.mode == "replay":
+        args.replay = DEFAULT_REPLAY_FROM
+    elif args.mode in CAPTURE_SOURCES:
+        if args.record_to is None:
+            args.record_to = DEFAULT_RECORD_TO
+        if args.count is None:
+            args.count = DEFAULT_COUNT
+    elif args.mode not in ("viewer", "synthetic", "list-scenes"):
+        parser.error(f"Unknown DEFAULT_MODE: {args.mode!r}")
+    return args
 
 
 async def run_capture(
@@ -85,7 +129,7 @@ async def run_capture(
     write_sensor_frame: Callable[[SensorFrame], None],
     handle_scene: Callable[[Scene], None],
     *,
-    recorder_capacity: int = 100,
+    recorder_capacity: int = DEFAULT_RECORDER_CAPACITY,
     build_scene: Callable[[SensorFrame], Scene] = scene_from_sensor_frame,
     model: PredictionModel | None = None,
     handle_predictions: Callable[[Predictions], None] | None = None,
@@ -119,25 +163,31 @@ async def run_capture_command(args: argparse.Namespace, *, model: PredictionMode
 
     dataset = None
     source_scene = None
-    if args.capture == "mock":
+    if args.mode == "mock":
         sensor_readings = mock_sensor_readings(args.count or 1)
         frames = assemble_sensor_frames(sensor_readings)
-    elif args.capture == "nuscenes":
+    elif args.mode == "nuscenes":
         dataset = load_nuscenes_dataset(args.data_root, version=args.version)
         frames = read_nuscenes_frames(dataset, args.scene, args.count)
         source_scene = args.scene
-    elif args.capture == "live":
+    elif args.mode == "live":
         sensor_readings = read_live_sensor_readings()
         frames = assemble_sensor_frames(sensor_readings)
     else:
-        raise ValueError(f"Unknown capture source {args.capture!r}")
+        raise ValueError(f"Unknown capture source {args.mode!r}")
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    recorder = NuScenesRecorder(args.record_to, source_dataset=dataset, source_scene=source_scene)
+    recorder = NuScenesRecorder(
+        args.record_to, source_dataset=dataset, source_scene=source_scene,
+        recording_root=RECORDING_ROOT if args.mode == "nuscenes" else None,
+    )
+    if recorder.output is not None:
+        print("Recording", args.scene, "to", recorder.output, flush=True)
     skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model)
     await asyncio.to_thread(recorder.finish)
-    if args.record_to is not None:
-        print("Recorded", len(recorder.samples), "frames in", args.record_to)
+    if recorder.output is not None:
+        print("Recorded", len(recorder.samples), "frames in", recorder.output)
+        print(f'Replay with python -m world_model --replay "{recorder.output}"')
     print("Skipped world updates", skipped)
 
 
@@ -146,20 +196,33 @@ def main(argv: list[str] | None = None, *, model: PredictionModel | None = None)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.count is not None and args.count < 1:
         raise ValueError("--count must be positive")
-    if args.record_to is not None and not args.capture:
+    if args.record_to is not None and args.mode not in CAPTURE_SOURCES:
         raise ValueError("--record-to requires --capture")
-    if args.capture:
+    if args.mode in CAPTURE_SOURCES:
         try:
             asyncio.run(run_capture_command(args, model=model))
         except NotImplementedError as exc:
             raise SystemExit(str(exc)) from exc
         return
-    if args.synthetic:
+    if args.mode == "synthetic":
         run_synthetic_demo()
         return
 
-    dataset = load_nuscenes_dataset(args.data_root, version=args.version)
-    if args.list_scenes:
+    if args.mode == "replay":
+        try:
+            folder = args.replay.resolve()
+            if folder == RECORDING_ROOT.resolve():
+                folder = latest_recording(folder)
+            dataset = load_nuscenes_dataset(folder, version=RECORDING_VERSION)
+        except FileNotFoundError as exc:
+            raise SystemExit(str(exc)) from exc
+        if len(dataset.scene) != 1:
+            raise SystemExit(f"Expected a single recorded scene in {folder}")
+        args.scene = dataset.scene[0]["name"]
+        print("Replaying", args.scene, "from", folder, "(recording disabled)", flush=True)
+    else:
+        dataset = load_nuscenes_dataset(args.data_root, version=args.version)
+    if args.mode == "list-scenes":
         for record in dataset.scene:
             print(f"{record['name']}  ({record['nbr_samples']} frames)  -  {record['description']}")
         return
@@ -171,7 +234,7 @@ def main(argv: list[str] | None = None, *, model: PredictionModel | None = None)
 
     def build_scene(frame: SensorFrame) -> Scene:
         annotations = None
-        if not args.no_annotations:
+        if args.annotations:
             annotations = read_frame_annotations(dataset, args.scene, frame.frame_id)
         return scene_from_sensor_frame(
             frame, annotations, max_range_m=max_range_m, lidar_stride=args.lidar_stride,

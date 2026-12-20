@@ -76,7 +76,7 @@ class ViewerPlaybackTests(unittest.TestCase):
             patch.object(plt, "show", side_effect=interact_with_viewer),
             self.assertLogs("world_model.sensors.frame_log", level="INFO") as logs,
         ):
-            main(["--no-annotations"], model=BEVFormer(predict))
+            main(["--viewer", "--frame", "0", "--no-annotations"], model=BEVFormer(predict))
 
         self.assertEqual(predicted, ["sample-0", "sample-1", "sample-0"])
         self.assertIn("sample-0", "\n".join(logs.output))

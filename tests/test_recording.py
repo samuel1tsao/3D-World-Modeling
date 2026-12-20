@@ -5,20 +5,53 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame, scene_frame_count
+from world_model import __main__ as app
 from world_model.__main__ import run_capture
-from world_model.sensors.recording import NuScenesRecorder
+from world_model.sensors.recording import (
+    RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
+)
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
+class RecordingFolderTests(unittest.TestCase):
+    def test_same_second_captures_and_unfinished_runs(self):
+        with tempfile.TemporaryDirectory() as folder, patch("world_model.sensors.recording.datetime") as clock:
+            root = Path(folder) / "recorder"
+            clock.now.return_value.strftime.return_value = "2026_12_20_090405"
+            with self.assertRaises(FileNotFoundError):
+                latest_recording(root)
+            for index in range(11):
+                output = create_recording_directory(root)
+                (output / RECORDING_VERSION).mkdir()
+                (output / RECORDING_VERSION / "scene.json").write_text("[]")
+            self.assertEqual(output.name, "2026_12_20_090405_10")
+            create_recording_directory(root)
+            self.assertEqual(latest_recording(root), output)
+
+
 @unittest.skipUnless((ROOT / "v1.0-mini" / "sample.json").is_file(), "nuScenes mini unavailable")
 class RecordingTests(unittest.TestCase):
+    def test_capture_and_replay_commands(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
+            app.main(["--capture", "nuscenes", "--scene", "scene-0103", "--count", "2"])
+            output = latest_recording(Path(folder))
+            self.assertRegex(output.name, r"^\d{4}_\d{2}_\d{2}_\d{6}$")
+            with patch.object(app, "SceneViewer") as viewer, patch.object(app.plt, "show"):
+                for command in (["--replay"], ["--replay", folder], ["--replay", str(output)]):
+                    app.main(command)
+                    playback, count = viewer.call_args.args
+                    self.assertEqual((playback.scene, count), ("scene-0103", 2))
+                    self.assertEqual(Path(playback.dataset.dataroot), output.resolve())
+            self.assertEqual(list(Path(folder).iterdir()), [output])
+
     def test_recording_reopens_without_original_files(self):
         source = load_nuscenes_dataset(ROOT)
         scene = "scene-0061"

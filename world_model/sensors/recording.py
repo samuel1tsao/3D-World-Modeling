@@ -1,6 +1,8 @@
 """Log sensor frames and optionally save them in nuScenes format."""
 import json
+import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from world_model.adapters.sensor_frames import SensorFrame, resolve_scene, sensor_record
@@ -8,6 +10,34 @@ from .frame_log import log_sensor_frame
 
 
 CHANNELS = {"CAM_FRONT": "camera", "RADAR_FRONT": "radar", "LIDAR_TOP": "lidar"}
+RECORDING_VERSION = "v1.0-test"
+
+
+def create_recording_directory(root: Path) -> Path:
+    """Reserve a local-time folder, including simultaneous capture starts."""
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y_%m_%d_%H%M%S")
+    index = 0
+    while True:
+        folder = root / (stamp if index == 0 else f"{stamp}_{index}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            index += 1
+
+
+def latest_recording(root: Path) -> Path:
+    """Only finish() publishes the version directory, so skip interrupted runs."""
+    candidates = {}
+    if root.is_dir():
+        for folder in root.iterdir():
+            match = re.fullmatch(r"(\d{4}_\d{2}_\d{2}_\d{6})(?:_(\d+))?", folder.name)
+            if match and (folder / RECORDING_VERSION / "scene.json").is_file():
+                candidates[match[1], int(match[2] or 0)] = folder
+    if not candidates:
+        raise FileNotFoundError(f"No completed recordings in {root}. Run --capture nuscenes first.")
+    return candidates[max(candidates)]
 
 
 def link_sequence(records):
@@ -20,20 +50,24 @@ def link_sequence(records):
 class NuScenesRecorder:
     """Log every frame and write a nuScenes dataset when an output is configured."""
 
-    def __init__(self, output=None, *, source_dataset=None, source_scene=None):
+    def __init__(self, output=None, *, source_dataset=None, source_scene=None,
+                 recording_root: Path | None = None):
         self.output = Path(output) if output is not None else None
         self.dataset = source_dataset
         self.scene = None
         self.samples = {}
         self.channels = {name: [] for name in CHANNELS}
-        if self.output is None:
+        if self.output is None and recording_root is None:
             return
         if source_dataset is None:
             raise NotImplementedError(
                 "Writing mock or live frames to nuScenes requires a sensor file and pose encoder."
             )
         self.scene = resolve_scene(source_dataset, source_scene)
-        self.output.mkdir(parents=True, exist_ok=False)
+        if self.output is None:
+            self.output = create_recording_directory(recording_root)
+        else:
+            self.output.mkdir(parents=True, exist_ok=False)
 
     def _copy_file(self, filename):
         root = Path(self.dataset.dataroot).resolve()
@@ -121,4 +155,4 @@ class NuScenesRecorder:
         staging.mkdir()
         for name, rows in tables.items():
             (staging / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
-        staging.rename(self.output / "v1.0-test")
+        staging.rename(self.output / RECORDING_VERSION)

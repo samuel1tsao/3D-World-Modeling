@@ -1,4 +1,4 @@
-"""Readable frame summaries for capture runs without a disk recorder."""
+"""Readable frame summaries for capture and playback."""
 import logging
 
 from world_model.adapters import SensorFrame
@@ -13,7 +13,7 @@ def log_sensor_frame(frame: SensorFrame) -> None:
         for channel, timestamp in frame.capture_timestamps_us.items()
     )
     logger.info(
-        "Sensor frame summary (log only)\n"
+        "Sensor frame summary\n"
         "  Frame ID: %s\n"
         "  Reference time: %s us\n"
         "  Capture times: %s\n"

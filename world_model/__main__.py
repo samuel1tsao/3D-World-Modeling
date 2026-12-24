@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
-from world_model.models import BEVFormer, ModelInference
+from world_model.models import BEVFormer, GroundTruth, ModelInference, BEVFusion
 from world_model.models.consumer import ModelConsumer
 from world_model.models.interface import SharedInference
 from world_model.pipeline.publisher import publish_sensor_frames
@@ -111,7 +111,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
     parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
-    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "bevformer", "none"),
+    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "bevformer", "bevfusion", "none"),
                         default=DEFAULT_MODEL, help="Model or annotation-only preset (default: %(default)s)")
     parser.add_argument("--annotations", action=argparse.BooleanOptionalAction,
                         help="Show dataset labels independently of inference (default: on except for --model none)")
@@ -160,6 +160,8 @@ def select_inference_model(name: str) -> ModelInference | None:
         if BEVFORMER_BACKEND is None:
             raise SystemExit("Set BEVFORMER_BACKEND to a calibrated rig-box predictor in __main__.py.")
         return BEVFormer(BEVFORMER_BACKEND)
+    if name == 'bevfusion':
+        return BEVFusion()
     raise SystemExit(f"Unknown model: {name}")
 
 

@@ -292,13 +292,34 @@ python -m world_model --replay --web --model none
 
 Open the printed local URL, normally http://127.0.0.1:8765. Use the slider,
 Previous, Next and Play to inspect the camera and top-down radar and LiDAR.
+Use **Source** to switch between **nuScenes dataset**, **Saved recordings** and
+**Live sensors** in the same browser tab. nuScenes uses the server's
+`--data-root` and `--version`, with a scene picker for that dataset.
+Selecting Live sensors starts the configured [live sensor adapter](world_model/sensors/live_source.py).
+Switching to a stored source cancels capture and closes the adapter. Selecting
+Live sensors again opens a fresh stream. The server shares one live feed across tabs.
+Use the **Recording** picker to open another completed capture from the
+`recorder/` folder. **Refresh recordings** picks up newly completed runs.
+The recording you opened from the command line is also available in the picker,
+including a custom folder passed to `--replay`.
 The clock shows elapsed time and total duration from the first through the
 last sample. Changing `--fps` changes playback speed while the clock follows
 the recorded timestamps.
 
-In playback and live preview, toggle LiDAR, radar and occupancy independently
-above the top view. The browser redraws the current frame and keeps your
-choices as frames advance. Turning off occupancy leaves box outlines visible.
+Select **Download recording (ZIP)** in web replay to save the completed
+recording you're viewing. Extract the ZIP into its own folder and pass that
+folder to `--replay`. The server uses temporary disk space to package the ZIP
+and serves one request at a time, so frame requests wait for a download to finish.
+
+To remove a completed capture under `recorder/`, select it and choose
+**Delete recording**. The confirmation names the capture and offers **Cancel**
+and **Delete permanently**. After deletion, the viewer opens another saved run
+or shows an empty library.
+
+In playback and live preview, toggle LiDAR, radar, predicted occupancy, ground truth and
+predicted boxes independently above the top view. The browser redraws the
+current frame and keeps your choices as frames advance. Box toggles affect
+only the outlines. The counts still show how many boxes are in range.
 Occupancy is unavailable when the frame has no grid.
 
 The browser shows ground truth in green and predicted boxes in amber. Each count
@@ -311,10 +332,35 @@ Pass a recording folder after `--replay` to select a particular run, or
 `--web-port` to choose a different local port. Press Ctrl+C in the terminal
 to stop the server.
 
-For example, selecting frame 2 requests it through `ViewerPlayback`. The HTTP
-handler waits up to 30 seconds for a new result with that index. Replay runs
-the shared capture pipeline without a recorder. The server
-listens on localhost, so access from another machine needs an SSH tunnel.
+```mermaid
+flowchart LR
+    Main[main] -. starts .-> HTTP[WebViewer HTTP server]
+    Main -. starts background pipeline .-> Capture[run_capture]
+    Browser -->|Recording and frame index| HTTP
+    HTTP -->|Queue frame request| Playback[ViewerPlayback]
+    Playback -->|Read selected recording| Capture
+    Capture -->|Matching request result| HTTP
+    HTTP --> Browser
+```
+
+For example, selecting frame 2 of an older recording queues that recording
+and frame index through `ViewerPlayback`. The HTTP handler waits up to 30
+seconds for the matching request. The server listens on localhost, so access
+from another machine needs an SSH tunnel.
+
+For local development, install `watchfiles` in your project environment and
+run the normal viewer command through it:
+
+```shell
+python -m pip install watchfiles
+python -m watchfiles "python -m world_model --replay --web --model none --web-port 8768" world_model
+```
+
+`watchfiles` restarts the viewer when Python or HTML files under `world_model/`
+change. The browser reloads when the server is ready and reopens a recording
+selected in the picker. Press Ctrl+C in the terminal to stop both processes.
+For normal operation on Thor, run the viewer directly with
+`python -m world_model --replay --web`.
 
 To replay from your editor, set `DEFAULT_MODE = "replay"` in
 [the run defaults](world_model/__main__.py). Leave `DEFAULT_REPLAY_FROM = RECORDING_ROOT`

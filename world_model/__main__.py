@@ -8,7 +8,7 @@ import logging
 import sys
 import threading
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,11 +22,12 @@ from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
 from world_model.models import BEVFormer, ModelInference
 from world_model.models.consumer import ModelConsumer
+from world_model.models.interface import SharedInference
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
 from world_model.recording.frame_log import log_sensor_frame
-from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, latest_recording
+from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, completed_recordings, latest_recording
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 from world_model.sensors.frame_assembly import assemble_sensor_frames
@@ -35,8 +36,9 @@ from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from world_model.viewer import ViewerPlayback
 from world_model.viewer.web_viewer import WebViewer
-from world_model.viewer.viewer_interface import Viewer
+from world_model.viewer.viewer_interface import SceneReceiver, Viewer
 from world_model.viewer.matplotlib_viewer import MatplotlibViewer
+from world_model.viewer.web_preview import WebPreview
 from world_model.world.builder import WorldBuilder
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -160,7 +162,7 @@ async def run_capture(
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
     handle_scene: Callable[[Scene], None] | None = None,
     *,
-    viewer: Viewer | None = None,
+    viewer: SceneReceiver | None = None,
     recorder_capacity: int = DEFAULT_RECORDER_CAPACITY,
     builder: WorldBuilder = DEFAULT_BUILDER,
     model: ModelInference | None = None,
@@ -234,24 +236,25 @@ async def sensor_frames(args: argparse.Namespace) -> AsyncIterator[SensorFrame]:
             await readings.aclose()
 
 
-def run_viewer(
-    viewer: Viewer,
+@contextmanager
+def capture_worker(
+    receiver: SceneReceiver,
     frames: AsyncIterable[SensorFrame],
     builder: WorldBuilder,
     model: ModelInference | None,
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
-) -> None:
-    """Own the capture worker while either UI runs on the calling thread."""
+):
+    """Run one capture pipeline and cancel it when its owner leaves the context."""
     async def capture() -> None:
         try:
-            await run_capture(frames, write_sensor_frame, viewer=viewer, builder=builder, model=model)
+            await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model)
         except asyncio.CancelledError:
             return
         except Exception as exc:
             logging.exception("Viewer capture failed")
-            viewer.finish(exc)
+            receiver.finish(exc)
         else:
-            viewer.finish()
+            receiver.finish()
 
     # Cancel even a pending sensor read when the UI exits.
     with asyncio.Runner() as runner:
@@ -260,10 +263,63 @@ def run_viewer(
         worker = threading.Thread(target=loop.run_until_complete, args=(task,), name="viewer-capture")
         worker.start()
         try:
-            viewer.run()
+            yield
         finally:
             loop.call_soon_threadsafe(task.cancel)
             worker.join()
+
+
+def run_viewer(viewer: Viewer, frames: AsyncIterable[SensorFrame], builder: WorldBuilder,
+               model: ModelInference | None, write_sensor_frame: Callable[[SensorFrame], None] | None = None) -> None:
+    with capture_worker(viewer, frames, builder, model, write_sensor_frame):
+        viewer.run()
+
+
+def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: ModelInference | None) -> None:
+    """Configure stored playback and start the live capture pipeline only on demand."""
+    mode = "nuscenes" if args.mode == "viewer" else args.mode
+    if model is not None:
+        model = SharedInference(model)
+    nuscenes_scene = args.scene
+    initial = ViewerPlayback(None, "", 0)
+    if mode == "replay":
+        uses_library = args.replay.resolve() == RECORDING_ROOT.resolve()
+        if not uses_library or completed_recordings(RECORDING_ROOT):
+            dataset = open_dataset(args)
+            initial = ViewerPlayback(dataset, args.scene, scene_frame_count(dataset, args.scene))
+
+    def load_nuscenes():
+        return load_nuscenes_dataset(args.data_root, version=args.version)
+
+    with ExitStack() as live_worker:
+        active_feed: tuple[str, WebPreview] | None = None
+
+        def live_feed(source: str) -> WebPreview | None:
+            return active_feed[1] if active_feed and active_feed[0] == source else None
+
+        def stop_live_feed(source: str) -> None:
+            nonlocal active_feed
+            if live_feed(source) is not None:
+                live_worker.close()
+                active_feed = None
+
+        def start_live_feed(source: str) -> None:
+            nonlocal active_feed
+            if live_feed(source) is not None:
+                return
+            if active_feed is not None:
+                stop_live_feed(active_feed[0])
+            live_args = argparse.Namespace(**{**vars(args), "mode": source})
+            feed = WebPreview()
+            live_worker.enter_context(capture_worker(feed, sensor_frames(live_args), builder, model))
+            active_feed = (source, feed)
+
+        viewer = WebViewer(initial, nuscenes_scene, start_frame=args.frame, port=args.web_port,
+                           max_range_m=builder.max_range_m, fps=args.fps, recordings_root=RECORDING_ROOT,
+                           mode=mode, load_nuscenes=load_nuscenes, live_feed=live_feed,
+                           start_live_feed=start_live_feed, stop_live_feed=stop_live_feed)
+        run_viewer(viewer, initial.sensor_frames(), builder, model,
+                   write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
 
 
 def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:
@@ -299,29 +355,20 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
 
     max_range_m = None if args.max_range <= 0 else args.max_range
     builder = replace(builder, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
-    playback = None
-    if args.mode in ("mock", "live"):
+    if args.web:
         if args.record_to is not None:
             raise SystemExit("Live and mock web preview cannot write recordings")
-        frames = sensor_frames(args)
-        scene_name = args.mode
-    else:
-        dataset = open_dataset(args)
-        if args.mode == "list-scenes":
-            for record in dataset.scene:
-                print(f"{record['name']}  ({record['nbr_samples']} frames)  -  {record['description']}")
-            return
-        scene_name = args.scene
-        playback = ViewerPlayback(dataset, scene_name, scene_frame_count(dataset, scene_name))
-        frames = playback.sensor_frames()
-
-    viewer: Viewer
-    if args.web:
-        viewer = WebViewer(playback, scene_name, start_frame=args.frame, port=args.web_port,
-                           max_range_m=max_range_m, fps=args.fps)
-    else:
-        viewer = MatplotlibViewer(playback, playback.total_frames, start_frame=args.frame,
-                                  max_range_m=max_range_m, fps=args.fps)
+        run_web_viewer(args, builder, model)
+        return
+    dataset = open_dataset(args)
+    if args.mode == "list-scenes":
+        for record in dataset.scene:
+            print(f"{record['name']}  ({record['nbr_samples']} frames)  -  {record['description']}")
+        return
+    playback = ViewerPlayback(dataset, args.scene, scene_frame_count(dataset, args.scene))
+    frames = playback.sensor_frames()
+    viewer = MatplotlibViewer(playback, playback.total_frames, start_frame=args.frame,
+                              max_range_m=max_range_m, fps=args.fps)
     # Keep the existing terminal frame summaries during dataset exploration.
     run_viewer(viewer, frames, builder, model, write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
 

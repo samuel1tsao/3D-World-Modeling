@@ -3,21 +3,25 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 from world_model import __main__ as app
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.consumer import ModelConsumer
 from world_model.recording.recorder import NuScenesRecorder, RECORDING_VERSION
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
+from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.world.builder import WorldBuilder
 
 
@@ -60,15 +64,23 @@ class WebViewerReplayTests(unittest.TestCase):
         with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "BEVFORMER_BACKEND", predict):
             app.main(["--viewer", "--web", "--web-port", "0", "--scene", "scene-0061", "--model", "bevformer"])
 
-    def test_recording_opens_and_serves_frames_without_writes(self):
+    def test_web_sources_download_and_confirmed_deletion(self):
         with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "recording"
+            root = Path(folder)
+            output = root / "2026_12_23_100001"
+            older = root / "2026_12_23_100000"
+            (root / "2026_12_23_100002").mkdir()  # Capture has started but not finished.
             source = load_nuscenes_dataset(ROOT)
             recorder = NuScenesRecorder(output, source_dataset=source, source_scene="scene-0061")
             asyncio.run(app.run_capture(read_nuscenes_frames(source, "scene-0061", 3),
                                         recorder.write_sensor_frame, lambda scene: None))
             recorder.finish()
+            previous = NuScenesRecorder(older, source_dataset=source, source_scene="scene-0061")
+            asyncio.run(app.run_capture(read_nuscenes_frames(source, "scene-0061", 1),
+                                        previous.write_sensor_frame))
+            previous.finish()
             before = file_hashes(output)
+            older_before = file_hashes(older)
             dataset = load_nuscenes_dataset(output, RECORDING_VERSION)
             # Compare against the scene delivered to Matplotlib with inference disabled.
             sensor_frame = read_sensor_frame(dataset, "scene-0061", 1)
@@ -84,11 +96,26 @@ class WebViewerReplayTests(unittest.TestCase):
                 try:
                     url = f"http://127.0.0.1:{server.server_port}"
                     with urlopen(url + "/") as response:
-                        self.assertIn(b"Scene playback", response.read())
+                        page = response.read()
+                    self.assertIn(b"Scene playback", page)
+                    self.assertIn(b"Predicted occupancy", page)
+                    self.assertIn(b"Download recording (ZIP)", page)
                     with urlopen(url + "/api/viewer") as response:
                         info = json.load(response)
                     self.assertEqual((info["count"], info["start"]), (3, 1))
                     self.assertEqual(info["duration_us"], last_us - first_us)
+                    self.assertTrue(info["download_recording"])
+                    self.assertEqual(info["recordings"], [output.name, older.name])
+                    with urlopen(url + "/recording.zip", timeout=10) as response:
+                        self.assertEqual(response.headers["Content-Type"], "application/zip")
+                        self.assertIn("attachment", response.headers["Content-Disposition"])
+                        payload = response.read()
+                    extracted = Path(folder) / "extracted"
+                    with ZipFile(io.BytesIO(payload)) as archive:
+                        archive.extractall(extracted)
+                    self.assertEqual(before, file_hashes(extracted))
+                    reopened = load_nuscenes_dataset(extracted, RECORDING_VERSION)
+                    self.assertEqual(read_sensor_frame(reopened, "scene-0061", 1).frame_id, expected.frame_id)
                     with urlopen(url + "/api/frame?index=1") as response:
                         frame = json.load(response)
                     self.assertEqual(frame["index"], 1)
@@ -109,21 +136,88 @@ class WebViewerReplayTests(unittest.TestCase):
                         self.assertEqual(result["frame_id"], expected_frame.frame_id)
                         self.assertEqual(result["elapsed_us"], expected_frame.reference_timestamp_us - first_us)
                     self.assertTrue(base64.b64decode(frame["image"]).startswith(b"\xff\xd8"))
+                    with urlopen(url + f"/api/viewer?recording={older.name}") as response:
+                        selected = json.load(response)
+                    self.assertEqual((selected["count"], selected["start"], selected["duration_us"]), (1, 0, 0))
+                    with urlopen(url + f"/api/frame?index=0&recording={older.name}", timeout=5) as response:
+                        selected_frame = json.load(response)
+                    self.assertEqual(selected_frame["frame_id"], read_sensor_frame(dataset, "scene-0061", 0).frame_id)
+                    with urlopen(url + f"/recording.zip?recording={older.name}", timeout=10) as response:
+                        with ZipFile(io.BytesIO(response.read())) as archive:
+                            hashes = {Path(name): hashlib.sha256(archive.read(name)).hexdigest()
+                                      for name in archive.namelist()}
+                    self.assertEqual(hashes, older_before)
+                    with urlopen(url + "/api/frame?index=2", timeout=5) as response:
+                        self.assertEqual(json.load(response)["index"], 2)
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(url + "/api/viewer?recording=..%2Foutside", timeout=5)
+                    self.assertEqual(error.exception.code, 404)
                     with self.assertRaises(HTTPError) as error:
                         urlopen(url + "/api/frame?index=3")
                     self.assertEqual(error.exception.code, 400)
                     with self.assertRaises(HTTPError) as error:
                         urlopen(Request(url + "/api/replay", headers={"Host": "untrusted.example"}))
                     self.assertEqual(error.exception.code, 403)
+                    with urlopen(url + "/api/viewer?source=nuscenes&scene=scene-0061", timeout=10) as response:
+                        nuscenes = json.load(response)
+                    self.assertIn("scene-0061", nuscenes["scenes"])
+                    self.assertGreater(nuscenes["count"], 3)
+                    self.assertFalse(nuscenes["download_recording"])
+                    with urlopen(url + "/api/frame?source=nuscenes&scene=scene-0061&index=3", timeout=5) as response:
+                        self.assertEqual(json.load(response)["index"], 3)
+                    with urlopen(Request(url + "/api/live?source=live", method="POST"), timeout=5):
+                        pass
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        with urlopen(url + "/api/latest?source=live", timeout=5) as response:
+                            live = json.load(response)
+                        if live.get("image"):
+                            break
+                        time.sleep(.02)
+                    self.assertTrue(live["image"])
+                    self.assertIsNone(live["ground_truth_boxes"])
+                    self.assertEqual(before, file_hashes(output))
+                    self.assertEqual(older_before, file_hashes(older))
+                    delete_url = url + f"/api/recording?recording={older.name}"
+                    for headers, status in [
+                        ({}, 400),
+                        ({"X-Confirm-Delete": older.name, "Origin": "https://other.example"}, 403),
+                    ]:
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(Request(delete_url, method="DELETE", headers=headers), timeout=5)
+                        self.assertEqual(error.exception.code, status)
+                        self.assertTrue(older.is_dir())
+                    with urlopen(Request(delete_url, method="DELETE",
+                                         headers={"X-Confirm-Delete": older.name}), timeout=5) as response:
+                        self.assertEqual(json.load(response)["deleted"], older.name)
+                    self.assertFalse(older.exists())
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(url + f"/recording.zip?recording={older.name}", timeout=5)
+                    self.assertEqual(error.exception.code, 404)
+                    with urlopen(url + "/api/viewer?source=replay", timeout=5) as response:
+                        remaining = json.load(response)
+                    self.assertEqual(remaining["recordings"], [output.name])
+                    self.assertEqual(remaining["count"], 3)
+                    self.assertEqual(before, file_hashes(output))
+                    with urlopen(Request(url + f"/api/recording?recording={output.name}", method="DELETE",
+                                         headers={"X-Confirm-Delete": output.name}), timeout=5):
+                        pass
+                    with urlopen(url + "/api/viewer?source=replay", timeout=5) as response:
+                        empty = json.load(response)
+                    self.assertEqual((empty["count"], empty["recordings"]), (0, []))
+                    self.assertFalse(empty["download_recording"])
                 finally:
                     server.shutdown()
                     thread.join()
 
-            with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer:
+            with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer, \
+                    patch.object(app, "RECORDING_ROOT", root), \
+                    patch.object(app, "read_live_sensor_readings", lambda: mock_sensor_readings(1)):
                 app.main(["--replay", str(output), "--web", "--web-port", "0", "--model", "none",
                           "--frame", "1", "--fps", "8", "--max-range", "30", "--lidar-stride", "3"])
                 writer.assert_not_called()
-            self.assertEqual(before, file_hashes(output))
+            self.assertFalse(output.exists())
+            self.assertTrue((root / "2026_12_23_100002").is_dir())
 
     def test_web_mode_rejects_other_modes(self):
         with self.assertRaisesRegex(SystemExit, "--web requires"):

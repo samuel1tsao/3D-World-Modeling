@@ -3,16 +3,23 @@
 import base64
 import io
 import json
+import os
+import shutil
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from tempfile import TemporaryFile
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import numpy as np
 from PIL import Image
 
 from world_model import Box3D, Scene
-from world_model.adapters import SensorFrame
+from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
+from world_model.recording.archive import write_recording_zip
+from world_model.recording.recorder import RECORDING_VERSION, completed_recordings, delete_completed_recording
 from .playback import ViewerPlayback
 from .web_preview import WebPreview
 
@@ -23,18 +30,21 @@ def box_edges_xy(boxes: tuple[Box3D, ...]) -> list:
 
 
 def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: str, start_frame: int, *,
-                 max_range_m: float | None, fps: float):
+                 max_range_m: float | None, fps: float, recordings_root: Path | None, mode: str,
+                 load_nuscenes: Callable | None, live_feed: Callable[[str], WebPreview | None] | None,
+                 start_live_feed: Callable[[str], None] | None, stop_live_feed: Callable[[str], None] | None):
     """Live clients sample the latest result. Replay requests a specific frame."""
-    live = playback is None
-    total_frames = playback.total_frames if playback else None
-    if playback and not 0 <= start_frame < playback.total_frames:
-        raise ValueError(f"Invalid start frame {start_frame} for {total_frames} frames")
+    if playback and playback.total_frames and not 0 <= start_frame < playback.total_frames:
+        raise ValueError(f"Invalid start frame {start_frame} for {playback.total_frames} frames")
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError("FPS must be positive and finite")
-    viewer_info = dict(live=live, scene=scene, count=total_frames, start=start_frame, fps=fps)
-    if playback is not None:
-        first_us, last_us = playback.time_bounds_us()
-        viewer_info["duration_us"] = last_us - first_us
+    initial_recording = (Path(playback.dataset.dataroot).resolve()
+                         if mode == "replay" and playback and playback.dataset is not None else None)
+    cached_source: tuple[str, ViewerPlayback] | None = None
+    nuscenes_dataset = None
+    cached_scene: ViewerPlayback | None = None
+    # Watchfiles supplies this variable even on the first launch.
+    reload_id = uuid4().hex if "WATCHFILES_CHANGES" in os.environ else None
 
     class ViewerHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -52,38 +62,179 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
         def json_response(self, status: int, value: dict) -> None:
             self.respond(status, json.dumps(value).encode("utf-8"), "application/json")
 
+        def replay_source(self, name: str | None) -> ViewerPlayback | None:
+            nonlocal cached_source
+            if recordings_root is None:
+                raise FileNotFoundError("Recording selection requires replay mode")
+            folders = completed_recordings(recordings_root)
+            if name is None:
+                if initial_recording and (initial_recording / RECORDING_VERSION / "scene.json").is_file():
+                    return playback
+                if not folders:
+                    return None
+                name = folders[0].name
+            folder = next((folder for folder in folders if folder.name == name), None)
+            if folder is None:
+                raise FileNotFoundError("Recording is unavailable")
+            if cached_source is None or cached_source[0] != name:
+                dataset = load_nuscenes_dataset(folder, RECORDING_VERSION)
+                if len(dataset.scene) != 1:
+                    raise ValueError("Expected a single recorded scene")
+                name_in_dataset = dataset.scene[0]["name"]
+                cached_source = (name, ViewerPlayback(dataset, name_in_dataset, scene_frame_count(dataset, name_in_dataset)))
+            return cached_source[1]
+
+        def nuscenes_source(self, name: str | None) -> ViewerPlayback:
+            nonlocal nuscenes_dataset, cached_scene
+            if load_nuscenes is None:
+                raise FileNotFoundError("nuScenes is unavailable")
+            if nuscenes_dataset is None:
+                nuscenes_dataset = load_nuscenes()
+            name = name or scene
+            if cached_scene is None or cached_scene.scene != name:
+                cached_scene = ViewerPlayback(nuscenes_dataset, name, scene_frame_count(nuscenes_dataset, name))
+            return cached_scene
+
+        def playback_source(self, selected_mode: str, query: dict) -> ViewerPlayback | None:
+            if selected_mode == "replay":
+                return self.replay_source(query.get("recording", [None])[0])
+            return self.nuscenes_source(query.get("scene", [None])[0])
+
+        def host_allowed(self) -> bool:
+            port = self.server.server_port
+            return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def local_action_allowed(self) -> bool:
+            origin = self.headers.get("Origin")
+            return self.host_allowed() and (not origin or origin == f"http://{self.headers['Host']}")
+
+        def change_live_feed(self, request, change: Callable[[str], None] | None) -> None:
+            source = parse_qs(request.query).get("source", [mode])[0]
+            if not self.local_action_allowed():
+                self.json_response(403, {"error": "Live capture controls require the local viewer"})
+            elif change is None or source not in ("live", "mock"):
+                self.json_response(404, {"error": "Live source is unavailable"})
+            else:
+                change(source)
+                self.json_response(200, {"source": source})
+
+        def do_POST(self) -> None:
+            request = urlsplit(self.path)
+            if request.path == "/api/live":
+                self.change_live_feed(request, start_live_feed)
+            else:
+                self.json_response(404, {"error": "Unknown request"})
+
+        def do_DELETE(self) -> None:
+            nonlocal cached_source
+            request = urlsplit(self.path)
+            if request.path == "/api/live":
+                self.change_live_feed(request, stop_live_feed)
+                return
+            if not self.local_action_allowed():
+                self.json_response(403, {"error": "Recording deletion requires the local viewer"})
+                return
+            name = parse_qs(request.query).get("recording", [""])[0]
+            if request.path != "/api/recording" or recordings_root is None:
+                self.json_response(404, {"error": "Recording is unavailable"})
+            elif not name or self.headers.get("X-Confirm-Delete") != name:
+                self.json_response(400, {"error": "Confirm the recording name before deleting"})
+            else:
+                try:
+                    delete_completed_recording(recordings_root, name)
+                except FileNotFoundError:
+                    self.json_response(404, {"error": "Recording is unavailable"})
+                except OSError:
+                    self.json_response(500, {"error": "Could not fully remove the recording. Refresh the list."})
+                else:
+                    cached_source = None
+                    self.json_response(200, {"deleted": name})
+
         def do_GET(self) -> None:
-            allowed_hosts = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
-            if self.headers.get("Host") not in allowed_hosts:
+            if not self.host_allowed():
                 self.send_error(403)
                 return
             request = urlsplit(self.path)
+            query = parse_qs(request.query)
+            name = query.get("recording", [None])[0]
+            selected_mode = query.get("source", ["replay" if name else mode])[0]
+            if selected_mode not in ("nuscenes", "replay", "live", "mock"):
+                self.json_response(400, {"error": "Unknown source"})
+                return
+            live = selected_mode in ("live", "mock")
             if request.path == "/":
                 page = Path(__file__).with_name("web_viewer.html").read_bytes()
                 self.respond(200, page, "text/html; charset=utf-8")
             elif request.path == "/api/viewer" or (not live and request.path == "/api/replay"):
-                self.json_response(200, viewer_info)
+                try:
+                    source = self.playback_source(selected_mode, query) if not live else None
+                    recordings = [folder.name for folder in completed_recordings(recordings_root)] if recordings_root else []
+                    selected_path = Path(source.dataset.dataroot).resolve() if source else None
+                    recording = selected_path.name if selected_mode == "replay" and selected_path else None
+                    managed = (selected_path is not None and recordings_root is not None
+                               and selected_path.parent == recordings_root.resolve() and recording in recordings)
+                    use_start = selected_mode == mode and not query.get("scene") and not name
+                    info = dict(live=live, source=selected_mode, scene=selected_mode if live else scene,
+                                count=0, start=0, fps=fps, recordings=recordings,
+                                download_recording=recording is not None, delete_recording=managed,
+                                recording=recording if managed else None,
+                                initial_recording=recording if not managed else None, reload_id=reload_id)
+                    if source is not None:
+                        first_us, last_us = source.time_bounds_us()
+                        info.update(scene=source.scene, count=source.total_frames, duration_us=last_us - first_us)
+                        if use_start and 0 <= start_frame < source.total_frames:
+                            info["start"] = start_frame
+                    if selected_mode == "nuscenes":
+                        info["scenes"] = [item["name"] for item in source.dataset.scene]
+                except (OSError, ValueError, KeyError) as error:
+                    self.json_response(404, {"error": str(error)})
+                else:
+                    self.json_response(200, info)
+            elif request.path == "/api/reload" and reload_id is not None:
+                self.json_response(200, {"id": reload_id})
+            elif request.path == "/recording.zip" and selected_mode == "replay" and recordings_root is not None:
+                try:
+                    source = self.replay_source(name)
+                except (OSError, ValueError, KeyError) as error:
+                    self.json_response(404, {"error": str(error)})
+                else:
+                    if source is None:
+                        self.json_response(404, {"error": "Recording is unavailable"})
+                    else:
+                        self.send_recording(source.dataset)
             elif request.path == "/api/latest" and live:
-                snapshot = preview.snapshot()
+                feed = live_feed(selected_mode) if live_feed else preview
+                if feed is None:
+                    self.json_response(200, dict(sequence=0, age=None, ended=True, error=None))
+                    return
+                snapshot = feed.snapshot()
                 age = None if snapshot.received is None else time.monotonic() - snapshot.received
                 status = dict(sequence=snapshot.sequence, age=age, ended=snapshot.ended, error=snapshot.error)
-                since = parse_qs(request.query).get("since", [""])[0]
+                since = query.get("since", [""])[0]
                 if snapshot.latest is None or since == str(snapshot.sequence):
                     self.json_response(200, status)
                 else:
                     self.send_frame(*snapshot.latest, snapshot.processing_ms, status)
-            elif request.path == "/api/frame" and playback is not None:
+            elif request.path == "/api/frame" and playback is not None and not live:
                 try:
-                    index = int(parse_qs(request.query)["index"][0])
-                    if not 0 <= index < playback.total_frames:
+                    source = self.playback_source(selected_mode, query)
+                    if source is None:
+                        raise FileNotFoundError("No saved recordings")
+                    first_us, _ = source.time_bounds_us()
+                except (OSError, ValueError, KeyError) as error:
+                    self.json_response(404, {"error": str(error)})
+                    return
+                try:
+                    index = int(query["index"][0])
+                    if not 0 <= index < source.total_frames:
                         raise ValueError("Frame index out of range")
                 except (KeyError, ValueError, IndexError):
                     self.json_response(400, {"error": "Invalid frame index"})
                     return
                 try:
                     previous = preview.snapshot().sequence
-                    playback.request_frame(index)
-                    snapshot = preview.wait_for_frame(index, previous)
+                    request_id = playback.request_frame(index, source=source, report_error=preview.fail_request)
+                    snapshot = preview.wait_for_frame(request_id, previous)
                     display_scene, frame = snapshot.latest
                     self.send_frame(display_scene, frame, snapshot.processing_ms, {
                         "index": index, "elapsed_us": frame.reference_timestamp_us - first_us,
@@ -92,6 +243,32 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     self.json_response(500, {"error": str(error)})
             else:
                 self.send_error(404)
+
+        def send_recording(self, dataset) -> None:
+            # Build a complete archive on disk before sending headers or any bytes.
+            try:
+                archive = TemporaryFile()
+            except OSError:
+                self.send_error(500, "Could not create temporary recording archive")
+                return
+            with archive:
+                try:
+                    write_recording_zip(dataset, archive)
+                    size = archive.tell()
+                    archive.seek(0)
+                except (OSError, ValueError) as error:
+                    self.send_error(500, "Could not package recording", str(error))
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="recording.zip"')
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    shutil.copyfileobj(archive, self.wfile)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # The browser cancelled the download.
 
         def send_frame(self, display_scene: Scene, frame: SensorFrame, processing_ms: float, metadata: dict) -> None:
             image = Image.fromarray(frame.image_rgb)
@@ -124,7 +301,11 @@ class WebViewer:
     """Serve a recording or the latest completed sensor preview."""
 
     def __init__(self, playback: ViewerPlayback | None, scene: str, start_frame: int = 0, *,
-                 port: int, max_range_m: float | None, fps: float) -> None:
+                 port: int, max_range_m: float | None, fps: float, recordings_root: Path | None = None,
+                 mode: str = "live", load_nuscenes: Callable | None = None,
+                 live_feed: Callable[[str], WebPreview | None] | None = None,
+                 start_live_feed: Callable[[str], None] | None = None,
+                 stop_live_feed: Callable[[str], None] | None = None) -> None:
         self.playback = playback
         self.preview = WebPreview()
         self.scene = scene
@@ -132,18 +313,29 @@ class WebViewer:
         self.port = port
         self.max_range_m = max_range_m
         self.fps = fps
+        self.recordings_root = recordings_root
+        self.mode = mode
+        self.load_nuscenes = load_nuscenes
+        self.live_feed = live_feed
+        self.start_live_feed = start_live_feed
+        self.stop_live_feed = stop_live_feed
 
     def receive_scene(self, scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
-        index = self.playback.frame_indices[scene.frame_id] if self.playback else None
-        self.preview.update(scene, frame, processing_ms, index)
+        request_id = self.playback.request_id_for(frame) if self.playback else None
+        if self.playback and request_id is None:
+            return  # A later replay request already loaded its frame.
+        self.preview.update(scene, frame, processing_ms, request_id)
 
     def finish(self, error: Exception | None = None) -> None:
-        self.preview.finish(str(error) if error is not None else None)
+        self.preview.finish(error)
 
     def run(self) -> None:
         """Serve the configured source on the calling thread until interrupted."""
         handler = make_handler(self.preview, self.playback, self.scene, self.start_frame,
-                               max_range_m=self.max_range_m, fps=self.fps)
+                               max_range_m=self.max_range_m, fps=self.fps,
+                               recordings_root=self.recordings_root, mode=self.mode,
+                               load_nuscenes=self.load_nuscenes, live_feed=self.live_feed,
+                               start_live_feed=self.start_live_feed, stop_live_feed=self.stop_live_feed)
         with HTTPServer(("127.0.0.1", self.port), handler) as server:
             print(f"Browser viewer at http://127.0.0.1:{server.server_port} (Ctrl+C to stop)", flush=True)
             try:

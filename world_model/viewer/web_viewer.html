@@ -7,7 +7,8 @@
   <style>
     body { font: 16px system-ui, sans-serif; background: #101922; color: #eaf1f5; margin: 2rem auto; max-width: 1200px; padding: 0 1rem; }
     h1 { margin-bottom: .2rem; }
-    .views { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    #download-recording { color: #9ed3ff; }
+    .views:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
     section { background: #1b2a37; border-radius: .5rem; padding: 1rem; }
     img, canvas { display: block; width: 100%; height: auto; background: #0a121a; }
     .controls:not([hidden]) { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
@@ -20,8 +21,8 @@
     .lidar { color: #f1f7f7; }
     .radar { color: #55e2ef; }
     .occupancy { color: #c4a4ff; }
-    #ground-truth { color: #66ee99; }
-    #predictions { color: #ffbd69; }
+    .ground-truth { color: #66ee99; }
+    .predictions { color: #ffbd69; }
     button { padding: .5rem 1rem; cursor: pointer; }
     input[type=range] { flex: 1; min-width: 180px; }
     #error { color: #ffb4a6; }
@@ -30,7 +31,32 @@
 </head>
 <body>
   <h1 id="title">Sensor viewer</h1>
+  <p>
+    <label for="source">Source</label>
+    <select id="source">
+      <option value="nuscenes">nuScenes dataset</option>
+      <option value="replay">Saved recordings</option>
+      <option value="live">Live sensors</option>
+    </select>
+  </p>
   <p id="scene">Connecting…</p>
+  <p id="scene-picker" hidden><label for="nuscenes-scene">nuScenes scene</label> <select id="nuscenes-scene"></select></p>
+  <p id="recording-picker" hidden>
+    <label for="recording">Recording</label>
+    <select id="recording"></select>
+    <button id="refresh-recordings" type="button">Refresh recordings</button>
+  </p>
+  <a id="download-recording" href="/recording.zip" hidden>Download recording (ZIP)</a>
+  <button id="delete-recording" type="button" hidden>Delete recording</button>
+  <dialog id="confirm-delete" aria-labelledby="delete-title">
+    <form method="dialog">
+      <h2 id="delete-title">Delete recording?</h2>
+      <p id="delete-message"></p>
+      <button value="cancel" autofocus>Cancel</button>
+      <button value="delete">Delete permanently</button>
+    </form>
+  </dialog>
+  <p id="notice" role="status"></p>
   <p id="processing"></p>
   <div class="controls" id="controls" hidden>
     <button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
@@ -38,31 +64,40 @@
     <span id="position"></span>
     <span id="time" aria-label="Elapsed time and duration"></span>
   </div>
-  <div class="views">
+  <div class="views" id="views">
     <section><h2>Front camera</h2><img id="camera" alt="Front camera image"></section>
     <section><h2>Sensor points · top view</h2>
       <div id="layers" role="group" aria-label="Visible layers">
         <label class="lidar"><input type="checkbox" id="lidar" checked>LiDAR</label>
         <label class="radar"><input type="checkbox" id="radar" checked>Radar</label>
-        <label class="occupancy"><input type="checkbox" id="occupancy" checked>Occupancy<span id="availability"></span></label>
+        <label class="occupancy"><input type="checkbox" id="occupancy" checked>Predicted occupancy<span id="availability"></span></label>
+        <label class="ground-truth"><input type="checkbox" id="ground-truth" checked>Ground truth<span id="ground-truth-count"></span></label>
+        <label class="predictions"><input type="checkbox" id="predictions" checked>Predicted boxes<span id="prediction-count"></span></label>
       </div>
       <canvas id="points" width="600" height="600"></canvas>
-      <p><small><span id="ground-truth"></span> · <span id="predictions"></span> · Forward: up</small></p></section>
+      <p><small>Forward: up</small></p></section>
   </div>
   <p id="timestamps"></p><p id="error" role="alert"></p>
   <p><small>Recording disabled. Sensor points are sampled for display.</small></p>
 <script>
 "use strict";
 const element = id => document.getElementById(id);
-let info, current = 0, playing = false, request = 0, timer, displayedFrame;
+let info, current = 0, playing = false, request = 0, timer, displayedFrame, pendingDeletion, watchingServer;
+function sourceURL(path, selection, extra = {}) {
+  const query = new URLSearchParams(extra);
+  if (selection.source) query.set("source", selection.source);
+  if (selection.recording) query.set("recording", selection.recording);
+  if (selection.source === "nuscenes" && selection.scene) query.set("scene", selection.scene);
+  return query.size ? path + "?" + query : path;
+}
 function playbackTime(us) {
   const ms = Math.round(us / 1000);
   const minutes = String(Math.floor(ms / 60000)).padStart(2, "0");
   const seconds = String(Math.floor(ms / 1000) % 60).padStart(2, "0");
   return minutes + ":" + seconds + "." + String(ms % 1000).padStart(3, "0");
 }
-async function getJSON(url) {
-  const response = await fetch(url);
+async function getJSON(url, options) {
+  const response = await fetch(url, options);
   if (!response.ok) throw new Error((await response.json()).error || "Request failed");
   return response.json();
 }
@@ -78,9 +113,9 @@ async function draw(frame, id) {
   element("camera").replaceWith(camera);
   element("processing").textContent = "Processing " + frame.processing_ms.toFixed(1) + " ms · " +
     (frame.cell_size === null ? "No model output" : frame.occupied.length + " occupied cells");
-  element("ground-truth").textContent = "Ground truth: " +
-    (frame.ground_truth_boxes === null ? "0 (unavailable)" : frame.ground_truth_boxes.length);
-  element("predictions").textContent = "Predicted boxes: " + frame.boxes.length;
+  element("ground-truth-count").textContent = frame.ground_truth_boxes === null
+    ? "(unavailable)" : "(" + frame.ground_truth_boxes.length + ")";
+  element("prediction-count").textContent = "(" + frame.boxes.length + ")";
   element("timestamps").textContent = "Capture times (µs): " +
     Object.entries(frame.timestamps).map(([name, time]) => name + " " + time).join(" · ");
   if (!info.live) {
@@ -91,6 +126,7 @@ async function draw(frame, id) {
   element("availability").textContent = frame.cell_size === null ? "(unavailable)" : "";
   displayedFrame = frame;
   drawTopView(frame);
+  element("views").hidden = false;
 }
 element("layers").onchange = () => {
   if (displayedFrame) drawTopView(displayedFrame);
@@ -113,7 +149,9 @@ function drawTopView(frame) {
   drawLayer("lidar", frame.lidar, 2);
   drawLayer("radar", frame.radar, 5);
   function drawBoxes(id, boxes) {
-    ctx.strokeStyle = getComputedStyle(element(id)).color;
+    const toggle = element(id);
+    if (!toggle.checked || !boxes?.length) return;
+    ctx.strokeStyle = getComputedStyle(toggle).color;
     ctx.beginPath();
     for (const box of boxes) {
       for (const [[x, y], [u, v]] of box) {
@@ -123,7 +161,7 @@ function drawTopView(frame) {
     }
     ctx.stroke();
   }
-  drawBoxes("ground-truth", frame.ground_truth_boxes ?? []);
+  drawBoxes("ground-truth", frame.ground_truth_boxes);
   drawBoxes("predictions", frame.boxes);
   ctx.fillStyle = "#ffb667"; ctx.beginPath(); ctx.arc(300, 300, 4, 0, 2 * Math.PI); ctx.fill();
 }
@@ -132,7 +170,7 @@ async function show(index) {
   const id = ++request;
   element("frame").value = current;
   try {
-    const frame = await getJSON("/api/frame?index=" + current);
+    const frame = await getJSON(sourceURL("/api/frame", info, {index: current}));
     if (id !== request) return;
     await draw(frame, id);
     if (id !== request) return;
@@ -149,10 +187,13 @@ element("play").onclick = () => {
   show(current === info.count - 1 ? 0 : current);
 };
 element("frame").oninput = event => { stop(); show(Number(event.target.value)); };
-async function pollLatest(sequence = 0) {
+async function pollLatest(session, sequence = 0) {
+  if (session !== request) return;
   try {
-    const frame = await getJSON("/api/latest?since=" + sequence);
-    if (frame.image) await draw(frame);
+    const frame = await getJSON(sourceURL("/api/latest", info, {since: sequence}));
+    if (session !== request) return;
+    if (frame.image) await draw(frame, session);
+    if (session !== request) return;
     sequence = frame.sequence;
     element("error").textContent = frame.error || "";
     const status = frame.error ? "Stream failed" : frame.ended ? "Stream ended" :
@@ -161,23 +202,146 @@ async function pollLatest(sequence = 0) {
       " · Update " + sequence + " · Result age at server " + frame.age.toFixed(1) + " s" : "");
     if (frame.ended) return;
   } catch (error) {
+    if (session !== request) return;
     element("scene").textContent = "Disconnected · Retrying";
     element("error").textContent = error.message;
   }
-  setTimeout(() => pollLatest(sequence), 1000 / info.fps);
+  setTimeout(() => pollLatest(session, sequence), 1000 / info.fps);
 }
-getJSON("/api/viewer").then(data => {
+function updateRecordingPicker(data) {
+  const picker = element("recording");
+  picker.replaceChildren();
+  if (data.initial_recording) picker.add(new Option(data.initial_recording + " (opened at startup)", ""));
+  for (const name of data.recordings) picker.add(new Option(name, name));
+  picker.value = data.recording ?? "";
+  picker.disabled = !picker.options.length;
+  element("download-recording").href = sourceURL("/recording.zip", data);
+}
+function showSource(data) {
+  stop();
+  const session = ++request;
   info = data;
-  if (info.live) {
-    element("title").textContent = info.scene === "mock" ? "Live preview · Mock sensors" : "Live sensors";
-    pollLatest();
-    return;
+  watchServer(data.reload_id);
+  const source = element("source");
+  if (data.source === "mock" && !source.querySelector('[value="mock"]')) {
+    source.add(new Option("Mock sensors", "mock"));
   }
-  element("title").textContent = "Scene playback";
-  element("controls").hidden = false;
-  element("scene").textContent = data.scene;
-  element("frame").max = data.count - 1; show(data.start);
-}).catch(error => { element("error").textContent = error.message; });
+  source.value = data.source;
+  const replay = data.source === "replay";
+  element("recording-picker").hidden = !replay;
+  if (replay) updateRecordingPicker(data);
+  element("scene-picker").hidden = data.source !== "nuscenes";
+  if (data.scenes) {
+    const picker = element("nuscenes-scene");
+    picker.replaceChildren(...data.scenes.map(name => new Option(name, name)));
+    picker.value = data.scene;
+  }
+  element("download-recording").hidden = !data.download_recording;
+  element("delete-recording").hidden = !data.delete_recording;
+  element("error").textContent = "";
+  element("processing").textContent = "";
+  element("timestamps").textContent = "";
+  displayedFrame = undefined;
+  element("views").hidden = true;
+  element("controls").hidden = data.live || !data.count;
+  if (data.live) {
+    element("title").textContent = data.source === "mock" ? "Live preview · Mock sensors" : "Live sensors";
+    element("scene").textContent = "Connecting to sensors…";
+    pollLatest(session);
+  } else {
+    element("title").textContent = "Scene playback";
+    element("scene").textContent = data.count ? data.scene : "No completed recordings";
+    if (data.count) {
+      element("frame").max = data.count - 1;
+      show(data.start);
+    }
+  }
+}
+async function activateSource(data) {
+  if (info?.live && info.source !== data.source) {
+    await getJSON(sourceURL("/api/live", info), {method: "DELETE"});
+  }
+  if (data.live) {
+    await getJSON(sourceURL("/api/live", data), {method: "POST"});
+  }
+  showSource(data);
+}
+async function changeSource(selection) {
+  const controls = ["source", "recording", "nuscenes-scene", "refresh-recordings", "delete-recording"];
+  controls.forEach(id => element(id).disabled = true);
+  try {
+    const next = await getJSON(sourceURL("/api/viewer", selection));
+    await activateSource(next);
+    history.replaceState(null, "", sourceURL(location.pathname, info));
+  } catch (error) {
+    if (info) {
+      element("source").value = info.source;
+      element("recording").value = info.recording ?? "";
+      element("nuscenes-scene").value = info.scene;
+    }
+    element("error").textContent = error.message;
+  } finally {
+    controls.forEach(id => element(id).disabled = false);
+    element("recording").disabled = !element("recording").options.length;
+  }
+}
+element("source").onchange = event => changeSource({source: event.target.value});
+element("nuscenes-scene").onchange = event => changeSource({source: "nuscenes", scene: event.target.value});
+element("recording").onchange = event => changeSource({source: "replay", recording: event.target.value});
+element("refresh-recordings").onclick = () => changeSource({source: "replay", recording: info.recording});
+element("delete-recording").onclick = () => {
+  pendingDeletion = info.recording;
+  const dialog = element("confirm-delete");
+  element("delete-message").textContent = "Permanently delete " + pendingDeletion + " and its sensor files?";
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+};
+element("confirm-delete").onclose = async event => {
+  const name = pendingDeletion;
+  pendingDeletion = undefined;
+  if (event.target.returnValue !== "delete" || !name) return;
+  element("delete-recording").disabled = true;
+  try {
+    await getJSON(sourceURL("/api/recording", {recording: name}), {
+      method: "DELETE", headers: {"X-Confirm-Delete": name}
+    });
+    element("notice").textContent = "Deleted " + name + ".";
+    await changeSource({source: "replay"});
+  } catch (error) {
+    element("error").textContent = error.message;
+  } finally {
+    element("delete-recording").disabled = false;
+  }
+};
+function watchServer(reloadId) {
+  if (!reloadId || watchingServer) return;
+  watchingServer = true;
+  async function check() {
+    try {
+      if ((await getJSON("/api/reload")).id !== reloadId) {
+        location.reload();
+        return;
+      }
+    } catch {
+      // The development server may be restarting.
+    }
+    setTimeout(check, 1000);
+  }
+  setTimeout(check, 1000);
+}
+async function startViewer() {
+  const selection = Object.fromEntries(new URLSearchParams(location.search));
+  let data;
+  try {
+    data = await getJSON(sourceURL("/api/viewer", selection));
+  } catch (error) {
+    if (!selection.recording) throw error;
+    data = await getJSON("/api/viewer?source=replay");
+    history.replaceState(null, "", sourceURL(location.pathname, data));
+  }
+  await activateSource(data);
+}
+startViewer().catch(error => { element("error").textContent = error.message; });
 </script>
 </body>
 </html>

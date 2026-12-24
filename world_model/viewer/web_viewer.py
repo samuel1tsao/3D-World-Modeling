@@ -1,9 +1,9 @@
-"""Browser viewer for a recorded nuScenes scene."""
+"""Browser viewer for replay and live sensor previews."""
 
 import base64
 import io
 import json
-from collections.abc import Callable
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -13,19 +13,21 @@ from PIL import Image
 
 from world_model import Scene
 from world_model.adapters import SensorFrame
+from .playback import ViewerPlayback
+from .web_preview import WebPreview
 
-SceneReader = Callable[[int], tuple[Scene, SensorFrame]]
 
-
-def make_handler(read_scene: SceneReader, scene: str, total_frames: int, start_frame: int, *,
+def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: str, start_frame: int, *,
                  max_range_m: float | None, fps: float):
-    """Serve the application's display geometry and matching camera preview."""
-    if not 0 <= start_frame < total_frames:
-        raise ValueError(f"Frame {start_frame} is outside 0..{total_frames - 1}")
+    """Live clients sample the latest result. Replay requests a specific frame."""
+    live = playback is None
+    total_frames = playback.total_frames if playback else None
+    if playback and not 0 <= start_frame < playback.total_frames:
+        raise ValueError(f"Invalid start frame {start_frame} for {total_frames} frames")
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError("FPS must be positive and finite")
 
-    class ReplayHandler(BaseHTTPRequestHandler):
+    class ViewerHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
 
@@ -50,54 +52,84 @@ def make_handler(read_scene: SceneReader, scene: str, total_frames: int, start_f
             if request.path == "/":
                 page = Path(__file__).with_name("web_viewer.html").read_bytes()
                 self.respond(200, page, "text/html; charset=utf-8")
-            elif request.path == "/api/replay":
-                self.json_response(200, dict(scene=scene, count=total_frames, start=start_frame, fps=fps))
-            elif request.path == "/api/frame":
+            elif request.path == "/api/viewer" or (not live and request.path == "/api/replay"):
+                self.json_response(200, dict(live=live, scene=scene, count=total_frames, start=start_frame, fps=fps))
+            elif request.path == "/api/latest" and live:
+                snapshot = preview.snapshot()
+                age = None if snapshot.received is None else time.monotonic() - snapshot.received
+                status = dict(sequence=snapshot.sequence, age=age, ended=snapshot.ended, error=snapshot.error)
+                since = parse_qs(request.query).get("since", [""])[0]
+                if snapshot.latest is None or since == str(snapshot.sequence):
+                    self.json_response(200, status)
+                else:
+                    self.send_frame(*snapshot.latest, snapshot.processing_ms, status)
+            elif request.path == "/api/frame" and playback is not None:
                 try:
                     index = int(parse_qs(request.query)["index"][0])
-                    if not 0 <= index < total_frames:
+                    if not 0 <= index < playback.total_frames:
                         raise ValueError("Frame index out of range")
                 except (KeyError, ValueError, IndexError):
                     self.json_response(400, {"error": "Invalid frame index"})
                     return
                 try:
-                    display_scene, frame = read_scene(index)
-                    image = Image.fromarray(frame.image_rgb)
-                    image.thumbnail((960, 540))
-                    data = io.BytesIO()
-                    image.save(data, format="JPEG", quality=85)
-                    points = {cloud.sensor: cloud.xyz_m[:, :2].tolist() for cloud in display_scene.points}
-                    self.json_response(200, {
-                        "index": index, "frame_id": display_scene.frame_id,
-                        "timestamps": frame.capture_timestamps_us,
-                        "image": base64.b64encode(data.getvalue()).decode("ascii"),
-                        "lidar": points["lidar"], "radar": points["radar"],
-                        "range": max_range_m,
-                    })
+                    previous = preview.snapshot().sequence
+                    playback.request_frame(index)
+                    snapshot = preview.wait_for_frame(index, previous)
+                    self.send_frame(*snapshot.latest, snapshot.processing_ms, {"index": index})
                 except (OSError, ValueError, KeyError) as error:
                     self.json_response(500, {"error": str(error)})
             else:
                 self.send_error(404)
 
-    return ReplayHandler
+        def send_frame(self, display_scene: Scene, frame: SensorFrame, processing_ms: float, metadata: dict) -> None:
+            image = Image.fromarray(frame.image_rgb)
+            image.thumbnail((960, 540))
+            data = io.BytesIO()
+            image.save(data, format="JPEG", quality=85)
+            # Sensor layers precede any model point clouds in WorldBuilder.
+            lidar, radar = display_scene.points[:2]
+            grid = display_scene.occupancy_grid
+            occupied = []
+            if grid is not None:
+                occupied = ((np.argwhere(grid.occupied) + .5) * grid.resolution_m - grid.range_m).tolist()
+            self.json_response(200, {
+                **metadata, "frame_id": display_scene.frame_id,
+                "timestamps": frame.capture_timestamps_us,
+                "image": base64.b64encode(data.getvalue()).decode("ascii"),
+                "lidar": lidar.xyz_m[:, :2].tolist(), "radar": radar.xyz_m[:, :2].tolist(),
+                "processing_ms": processing_ms, "occupied": occupied,
+                "cell_size": grid.resolution_m if grid is not None else None,
+                "boxes": [[box.corners_m[[a, b], :2].tolist() for a, b in box.EDGES]
+                          for box in display_scene.boxes],
+                "range": max_range_m,
+            })
+
+    return ViewerHandler
 
 
 class WebViewer:
-    """Display a recorded scene in a browser. Live sources are not yet supported."""
+    """Serve a recording or the latest completed sensor preview."""
 
-    def __init__(self, read_scene: SceneReader, scene: str, total_frames: int, start_frame: int, *,
+    def __init__(self, playback: ViewerPlayback | None, scene: str, start_frame: int = 0, *,
                  port: int, max_range_m: float | None, fps: float) -> None:
-        self.read_scene = read_scene
+        self.playback = playback
+        self.preview = WebPreview()
         self.scene = scene
-        self.total_frames = total_frames
         self.start_frame = start_frame
         self.port = port
         self.max_range_m = max_range_m
         self.fps = fps
 
+    def receive_scene(self, scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
+        index = self.playback.frame_indices[scene.frame_id] if self.playback else None
+        self.preview.update(scene, frame, processing_ms, index)
+
+    def finish(self, error: Exception | None = None) -> None:
+        self.preview.finish(str(error) if error is not None else None)
+
     def run(self) -> None:
-        """Serve the configured recording on the calling thread until interrupted."""
-        handler = make_handler(self.read_scene, self.scene, self.total_frames, self.start_frame,
+        """Serve the configured source on the calling thread until interrupted."""
+        handler = make_handler(self.preview, self.playback, self.scene, self.start_frame,
                                max_range_m=self.max_range_m, fps=self.fps)
         with HTTPServer(("127.0.0.1", self.port), handler) as server:
             print(f"Browser viewer at http://127.0.0.1:{server.server_port} (Ctrl+C to stop)", flush=True)
@@ -105,3 +137,6 @@ class WebViewer:
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+            finally:
+                if self.playback:
+                    self.playback.close()

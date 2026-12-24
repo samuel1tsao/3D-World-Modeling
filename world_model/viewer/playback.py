@@ -45,9 +45,11 @@ class ViewerPlayback:
             self.frame_indices[frame.frame_id] = index
             yield frame
 
-    def receive_scene(self, scene: Scene) -> None:
+    def receive_scene(self, scene: Scene, processing_ms: float | None = None) -> None:
         index = self.frame_indices[scene.frame_id]
         title = f"{self.scene}  |  frame {index + 1}/{self.total_frames}  ({scene.frame_id[:8]})"
+        if processing_ms is not None:
+            title += f"  |  Processing {processing_ms:.1f} ms"
         self.results.put((index, replace(scene, title=title), None))
 
     def report_error(self, error):

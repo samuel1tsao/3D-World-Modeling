@@ -1,6 +1,7 @@
 import asyncio
 import threading
 import unittest
+from unittest.mock import Mock
 from dataclasses import replace
 
 import numpy as np
@@ -95,7 +96,11 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 release.set()
 
-        await run_capture(frames(), record, self.scenes.append, model=BEVFormer(predict))
+        viewer = Mock()
+        await run_capture(frames(), record, self.scenes.append, viewer=viewer, model=BEVFormer(predict))
+        pairs = [(scene.frame_id, frame.frame_id) for scene, frame, _ in
+                 (call.args for call in viewer.receive_scene.call_args_list)]
+        self.assertEqual(pairs, [("first", "first"), ("last", "last")])
         self.assertEqual(self.recorded, ["first", "middle", "last"])
         self.assertEqual(self.scenes[-1].frame_id, "last")
         self.assertEqual([scene.frame_id for scene in self.scenes], ["first", "last"])

@@ -41,27 +41,19 @@ class WebViewerReplayTests(unittest.TestCase):
             recorder.finish()
             before = file_hashes(output)
             dataset = load_nuscenes_dataset(output, RECORDING_VERSION)
-            # Run the real CLI setup, then serve its configured handler on an ephemeral port.
-            with patch("world_model.viewer.web_viewer.HTTPServer") as http_server, \
-                 patch.object(app, "run_capture") as capture, \
-                 patch.object(app, "MatplotlibViewer") as desktop:
-                app.main(["--replay", str(output), "--web", "--model", "none",
-                          "--max-range", "30", "--lidar-stride", "3"])
-                http_server.return_value.__enter__.return_value.serve_forever.assert_called_once_with()
-                capture.assert_not_called()
-                desktop.assert_not_called()
-            handler = http_server.call_args.args[1]
             # Compare against the scene delivered to Matplotlib with inference disabled.
             sensor_frame = read_sensor_frame(dataset, "scene-0061", 1)
             builder = WorldBuilder(max_range_m=30, lidar_stride=3)
             expected = ModelConsumer(model=None, builder=builder).process_frame(sensor_frame)
-            with HTTPServer(("127.0.0.1", 0), handler) as server:
-                thread = threading.Thread(target=server.serve_forever)
+            serve = HTTPServer.serve_forever
+
+            def interact(server):
+                thread = threading.Thread(target=serve, args=(server, .02))
                 thread.start()
                 try:
                     url = f"http://127.0.0.1:{server.server_port}"
                     with urlopen(url + "/") as response:
-                        self.assertIn(b"Recording replay", response.read())
+                        self.assertIn(b"Scene playback", response.read())
                     with urlopen(url + "/api/replay") as response:
                         self.assertEqual(json.load(response)["count"], 2)
                     with urlopen(url + "/api/frame?index=1") as response:
@@ -73,6 +65,11 @@ class WebViewerReplayTests(unittest.TestCase):
                     for cloud in expected.points:
                         self.assertEqual(frame[cloud.sensor], cloud.xyz_m[:, :2].tolist())
                     self.assertGreater(len(frame["lidar"]), 0)
+                    self.assertGreaterEqual(frame["processing_ms"], 0)
+                    for index in (0, 1, 1):
+                        with urlopen(url + f"/api/frame?index={index}", timeout=5) as response:
+                            result = json.load(response)
+                        self.assertEqual(result["frame_id"], read_sensor_frame(dataset, "scene-0061", index).frame_id)
                     self.assertTrue(base64.b64decode(frame["image"]).startswith(b"\xff\xd8"))
                     with self.assertRaises(HTTPError) as error:
                         urlopen(url + "/api/frame?index=2")
@@ -83,10 +80,15 @@ class WebViewerReplayTests(unittest.TestCase):
                 finally:
                     server.shutdown()
                     thread.join()
+
+            with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer:
+                app.main(["--replay", str(output), "--web", "--web-port", "0", "--model", "none",
+                          "--max-range", "30", "--lidar-stride", "3"])
+                writer.assert_not_called()
             self.assertEqual(before, file_hashes(output))
 
     def test_web_mode_rejects_other_modes(self):
         with self.assertRaisesRegex(SystemExit, "--web requires"):
-            app.main(["--capture", "mock", "--web", "--model", "none"])
+            app.main(["--capture", "nuscenes", "--web", "--model", "none"])
         with self.assertRaisesRegex(SystemExit, "--web requires"):
-            app.main(["--replay", "--web", "--model", "none"], model=object())
+            app.main(["--synthetic", "--web"])

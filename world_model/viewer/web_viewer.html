@@ -10,7 +10,7 @@
     .views { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
     section { background: #1b2a37; border-radius: .5rem; padding: 1rem; }
     img, canvas { display: block; width: 100%; height: auto; background: #0a121a; }
-    .controls { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+    .controls:not([hidden]) { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
     button { padding: .5rem 1rem; cursor: pointer; }
     input[type=range] { flex: 1; min-width: 180px; }
     #error { color: #ffb4a6; }
@@ -18,20 +18,21 @@
   </style>
 </head>
 <body>
-  <h1>Recording replay</h1>
-  <p id="scene">Loading recording…</p>
+  <h1 id="title">Sensor viewer</h1>
+  <p id="scene">Connecting…</p>
+  <p id="processing"></p>
   <div class="views">
-    <section><h2>Front camera</h2><img id="camera" alt="Recorded front camera image"></section>
+    <section><h2>Front camera</h2><img id="camera" alt="Front camera image"></section>
     <section><h2>Sensor points · top view</h2><canvas id="points" width="600" height="600"></canvas>
-      <p><small>LiDAR: white · Radar: cyan · Forward: up</small></p></section>
+      <p><small>LiDAR: white · Radar: cyan · Model occupancy and boxes: green · Forward: up</small></p></section>
   </div>
-  <div class="controls">
+  <div class="controls" id="controls" hidden>
     <button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
     <label for="frame">Frame</label><input id="frame" type="range" min="0" value="0">
     <span id="position"></span>
   </div>
   <p id="timestamps"></p><p id="error" role="alert"></p>
-  <p><small>Read-only replay. Sensor points are sampled for display. Model predictions are not shown.</small></p>
+  <p><small>Recording disabled. Sensor points are sampled for display.</small></p>
 <script>
 "use strict";
 const element = id => document.getElementById(id);
@@ -42,16 +43,42 @@ async function getJSON(url) {
   return response.json();
 }
 function stop() { playing = false; clearTimeout(timer); element("play").textContent = "Play"; }
-function draw(frame) {
+async function draw(frame, id) {
+  // Decode before committing the image, timestamps and world geometry together.
+  const camera = new Image();
+  camera.id = "camera";
+  camera.alt = "Front camera image";
+  camera.src = "data:image/jpeg;base64," + frame.image;
+  await camera.decode();
+  if (id !== undefined && id !== request) return;
+  element("camera").replaceWith(camera);
+  element("processing").textContent = "Processing " + frame.processing_ms.toFixed(1) + " ms · " +
+    (frame.cell_size === null ? "No model output" :
+      frame.boxes.length + " boxes · " + frame.occupied.length + " occupied cells");
+  element("timestamps").textContent = "Capture times (µs): " +
+    Object.entries(frame.timestamps).map(([name, time]) => name + " " + time).join(" · ");
   const canvas = element("points"), ctx = canvas.getContext("2d"), range = frame.range || 60;
   const scale = canvas.width / (2 * range);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = "#324555";
   ctx.beginPath(); ctx.moveTo(300, 0); ctx.lineTo(300, 600); ctx.moveTo(0, 300); ctx.lineTo(600, 300); ctx.stroke();
+  ctx.fillStyle = "#66ee9966";
+  const cell = Math.max(1, frame.cell_size * scale);
+  for (const [x, y] of frame.occupied)
+    ctx.fillRect(300 - y * scale - cell / 2, 300 - x * scale - cell / 2, cell, cell);
   for (const [points, color, size] of [[frame.lidar, "#f1f7f7", 2], [frame.radar, "#55e2ef", 5]]) {
     ctx.fillStyle = color;
     for (const [x, y] of points) ctx.fillRect(300 - y * scale - size / 2, 300 - x * scale - size / 2, size, size);
   }
+  ctx.strokeStyle = "#66ee99";
+  ctx.beginPath();
+  for (const box of frame.boxes) {
+    for (const [[x, y], [u, v]] of box) {
+      ctx.moveTo(300 - y * scale, 300 - x * scale);
+      ctx.lineTo(300 - v * scale, 300 - u * scale);
+    }
+  }
+  ctx.stroke();
   ctx.fillStyle = "#ffb667"; ctx.beginPath(); ctx.arc(300, 300, 4, 0, 2 * Math.PI); ctx.fill();
 }
 async function show(index) {
@@ -61,12 +88,10 @@ async function show(index) {
   try {
     const frame = await getJSON("/api/frame?index=" + current);
     if (id !== request) return;
-    element("camera").src = "data:image/jpeg;base64," + frame.image;
+    await draw(frame, id);
+    if (id !== request) return;
     element("position").textContent = (current + 1) + " / " + info.count;
-    element("timestamps").textContent = "Capture times (µs): " +
-      Object.entries(frame.timestamps).map(([name, time]) => name + " " + time).join(" · ");
     element("error").textContent = "";
-    draw(frame);
     if (playing && current < info.count - 1) timer = setTimeout(() => show(current + 1), 1000 / info.fps);
     else if (playing) stop();
   } catch (error) { if (id === request) { stop(); element("error").textContent = error.message; } }
@@ -79,8 +104,33 @@ element("play").onclick = () => {
   show(current === info.count - 1 ? 0 : current);
 };
 element("frame").oninput = event => { stop(); show(Number(event.target.value)); };
-getJSON("/api/replay").then(data => {
-  info = data; element("scene").textContent = data.scene;
+async function pollLatest(sequence = 0) {
+  try {
+    const frame = await getJSON("/api/latest?since=" + sequence);
+    if (frame.image) await draw(frame);
+    sequence = frame.sequence;
+    element("error").textContent = frame.error || "";
+    const status = frame.error ? "Stream failed" : frame.ended ? "Stream ended" :
+      sequence ? "Monitoring" : "Waiting for a complete frame";
+    element("scene").textContent = status + (sequence ?
+      " · Update " + sequence + " · Result age at server " + frame.age.toFixed(1) + " s" : "");
+    if (frame.ended) return;
+  } catch (error) {
+    element("scene").textContent = "Disconnected · Retrying";
+    element("error").textContent = error.message;
+  }
+  setTimeout(() => pollLatest(sequence), 1000 / info.fps);
+}
+getJSON("/api/viewer").then(data => {
+  info = data;
+  if (info.live) {
+    element("title").textContent = info.scene === "mock" ? "Live preview · Mock sensors" : "Live sensors";
+    pollLatest();
+    return;
+  }
+  element("title").textContent = "Scene playback";
+  element("controls").hidden = false;
+  element("scene").textContent = data.scene;
   element("frame").max = data.count - 1; show(data.start);
 }).catch(error => { element("error").textContent = error.message; });
 </script>

@@ -1,8 +1,9 @@
-"""Open the Matplotlib viewer and manage its playback thread."""
-
-import threading
+"""Display capture results on the Matplotlib UI thread."""
 
 import matplotlib.pyplot as plt
+
+from world_model import Scene
+from world_model.adapters import SensorFrame
 
 from .playback import ViewerPlayback
 from .viewer import SceneViewer
@@ -15,7 +16,6 @@ class MatplotlibViewer:
         self,
         playback: ViewerPlayback,
         total_frames: int,
-        capture_thread: threading.Thread,
         *,
         start_frame: int,
         max_range_m: float | None,
@@ -23,19 +23,21 @@ class MatplotlibViewer:
     ) -> None:
         self.playback = playback
         self.total_frames = total_frames
-        self.capture_thread = capture_thread
         self.start_frame = start_frame
         self.max_range_m = max_range_m
         self.fps = fps
 
+    def receive_scene(self, scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
+        self.playback.receive_scene(scene, processing_ms)
+
+    def finish(self, error: Exception | None = None) -> None:
+        if error is not None:
+            self.playback.report_error(error)
+
     def run(self) -> None:
-        """Open on the calling thread and drain playback when the window closes."""
-        SceneViewer(self.playback, self.total_frames, start_frame=self.start_frame,
-                    max_range_m=self.max_range_m, fps=self.fps)
-        # The caller configures the capture thread. Start it only after the viewer exists.
-        self.capture_thread.start()
         try:
+            SceneViewer(self.playback, self.total_frames, start_frame=self.start_frame,
+                        max_range_m=self.max_range_m, fps=self.fps)
             plt.show(block=True)
         finally:
             self.playback.close()
-            self.capture_thread.join()

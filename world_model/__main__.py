@@ -7,7 +7,8 @@ import asyncio
 import logging
 import sys
 import threading
-from collections.abc import AsyncIterable, Callable, Iterable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,12 +19,13 @@ if not __package__:
 import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
-from world_model.adapters import SensorFrame, load_nuscenes_dataset, read_sensor_frame, scene_frame_count
+from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
 from world_model.models import BEVFormer, GroundTruth, ModelInference
 from world_model.models.consumer import ModelConsumer
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
+from world_model.recording.frame_log import log_sensor_frame
 from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, latest_recording
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
@@ -32,6 +34,7 @@ from world_model.sensors.live_source import read_live_sensor_readings
 from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from world_model.viewer import ViewerPlayback
+from world_model.viewer.web_viewer import WebViewer
 from world_model.viewer.viewer_interface import Viewer
 from world_model.viewer.matplotlib_viewer import MatplotlibViewer
 from world_model.world.builder import WorldBuilder
@@ -116,8 +119,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
                         help="Keep every Nth LiDAR point (default: %(default)s)")
     parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Playback frames per second (default: %(default)s)")
-    parser.add_argument("--web", action="store_true", help="Open replay in a local browser instead of Matplotlib")
-    parser.add_argument("--web-port", type=int, default=8765, help="Local browser replay port (default: %(default)s)")
+    parser.add_argument("--web", action="store_true", help="Serve replay or live/mock preview in a browser")
+    parser.add_argument("--web-port", type=int, default=8765, help="Local browser port (default: %(default)s)")
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     args = parser.parse_args(argv)
@@ -153,23 +156,30 @@ def select_inference_model(name: str) -> ModelInference | None:
 
 async def run_capture(
     sensor_frames: AsyncIterable[SensorFrame],
-    write_sensor_frame: Callable[[SensorFrame], None],
-    handle_scene: Callable[[Scene], None],
+    write_sensor_frame: Callable[[SensorFrame], None] | None = None,
+    handle_scene: Callable[[Scene], None] | None = None,
     *,
+    viewer: Viewer | None = None,
     recorder_capacity: int = DEFAULT_RECORDER_CAPACITY,
     builder: WorldBuilder = DEFAULT_BUILDER,
     model: ModelInference | None = None,
 ) -> int:
-    """Subscribe both consumers before publishing. Drain accepted frames on close."""
+    """Publish once. Only subscribe a recorder when the caller supplies a writer."""
     bus = FrameBus()
-    recording_subscription = bus.subscribe("recorder", capacity=recorder_capacity)
     model_subscription = bus.subscribe("model", capacity=1, overflow="drop_oldest")
-
     model_consumer = ModelConsumer(model=model, builder=builder)
 
+    def deliver(scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
+        if viewer is not None:
+            viewer.receive_scene(scene, frame, processing_ms)
+        if handle_scene is not None:
+            handle_scene(scene)
+
     async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(write_sensor_frames(recording_subscription, write_sensor_frame))
-        tasks.create_task(model_consumer.run(model_subscription, handle_scene))
+        if write_sensor_frame is not None:
+            recording = bus.subscribe("recorder", capacity=recorder_capacity)
+            tasks.create_task(write_sensor_frames(recording, write_sensor_frame))
+        tasks.create_task(model_consumer.run(model_subscription, deliver))
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
 
     source_error = publisher.result()
@@ -184,26 +194,16 @@ async def run_capture_command(args: argparse.Namespace, *, model: ModelInference
         grid = scene.occupancy_grid
         print("World updated", scene.frame_id, "occupied cells", grid.occupied.sum() if grid else "unavailable")
 
-    dataset = None
-    source_scene = None
-    if args.mode == "mock":
-        sensor_readings = mock_sensor_readings(args.count or 1)
-        frames = assemble_sensor_frames(sensor_readings)
-    elif args.mode == "nuscenes":
-        dataset = load_nuscenes_dataset(args.data_root, version=args.version)
-        frames = read_nuscenes_frames(dataset, args.scene, args.count)
-        source_scene = args.scene
-    elif args.mode == "live":
-        sensor_readings = read_live_sensor_readings()
-        frames = assemble_sensor_frames(sensor_readings)
-    else:
-        raise ValueError(f"Unknown capture source {args.mode!r}")
+    if args.mode != "nuscenes":
+        if args.record_to is not None:
+            raise SystemExit("Live and mock capture cannot write recordings")
+        await run_capture(sensor_frames(args), log_sensor_frame, handle_scene, model=model)
+        return
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    recorder = NuScenesRecorder(
-        args.record_to, source_dataset=dataset, source_scene=source_scene,
-        recording_root=RECORDING_ROOT if args.mode == "nuscenes" else None,
-    )
+    dataset = load_nuscenes_dataset(args.data_root, version=args.version)
+    frames = read_nuscenes_frames(dataset, args.scene, args.count)
+    recorder = NuScenesRecorder(args.record_to, source_dataset=dataset, source_scene=args.scene,
+                                recording_root=RECORDING_ROOT)
     if recorder.output is not None:
         print("Recording", args.scene, "to", recorder.output, flush=True)
     skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model)
@@ -214,11 +214,62 @@ async def run_capture_command(args: argparse.Namespace, *, model: ModelInference
     print("Skipped world updates", skipped)
 
 
+async def sensor_frames(args: argparse.Namespace) -> AsyncIterator[SensorFrame]:
+    """Assemble device readings. Only terminal mock capture defaults to a single frame."""
+    readings = mock_sensor_readings(None) if args.mode == "mock" else read_live_sensor_readings()
+    remaining = args.count
+    if remaining is None and args.mode == "mock" and not args.web:
+        remaining = 1
+    try:
+        async with aclosing(assemble_sensor_frames(readings)) as assembled:
+            async for frame in assembled:
+                yield frame
+                if remaining is not None:
+                    remaining -= 1
+                    if remaining == 0:
+                        break
+    finally:
+        if hasattr(readings, "aclose"):
+            await readings.aclose()
+
+
+def run_viewer(
+    viewer: Viewer,
+    frames: AsyncIterable[SensorFrame],
+    builder: WorldBuilder,
+    model: ModelInference | None,
+    write_sensor_frame: Callable[[SensorFrame], None] | None = None,
+) -> None:
+    """Own the capture worker while either UI runs on the calling thread."""
+    async def capture() -> None:
+        try:
+            await run_capture(frames, write_sensor_frame, viewer=viewer, builder=builder, model=model)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logging.exception("Viewer capture failed")
+            viewer.finish(exc)
+        else:
+            viewer.finish()
+
+    # Cancel even a pending sensor read when the UI exits.
+    with asyncio.Runner() as runner:
+        loop = runner.get_loop()
+        task = loop.create_task(capture())
+        worker = threading.Thread(target=loop.run_until_complete, args=(task,), name="viewer-capture")
+        worker.start()
+        try:
+            viewer.run()
+        finally:
+            loop.call_soon_threadsafe(task.cancel)
+            worker.join()
+
+
 def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if args.web and (args.mode != "replay" or args.model != "none" or model is not None):
-        raise SystemExit("--web requires --replay and --model none")
+    if args.web and args.mode not in ("replay", "live", "mock", "viewer"):
+        raise SystemExit("--web requires --viewer, --replay or --capture live/mock")
     if args.web and not 0 <= args.web_port <= 65535:
         raise SystemExit("--web-port must be between 0 and 65535")
     if args.count is not None and args.count < 1:
@@ -231,7 +282,11 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
         print("Mode", args.mode, "model", type(model).__name__ if model else "none", flush=True)
         if args.mode in ("viewer", "nuscenes"):
             print("Input", args.data_root, args.version, args.scene, flush=True)
-    if args.mode in CAPTURE_SOURCES:
+    max_range_m = None if args.max_range <= 0 else args.max_range
+    builder = replace(DEFAULT_BUILDER, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
+    if (args.web or args.mode in ("viewer", "replay")) and args.lidar_stride < 1:
+        raise ValueError("LiDAR stride must be positive")
+    if args.mode in CAPTURE_SOURCES and not args.web:
         try:
             asyncio.run(run_capture_command(args, model=model))
         except NotImplementedError as exc:
@@ -241,6 +296,35 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
         run_synthetic_demo()
         return
 
+    playback = None
+    if args.mode in ("mock", "live"):
+        if args.record_to is not None:
+            raise SystemExit("Live and mock web preview cannot write recordings")
+        frames = sensor_frames(args)
+        scene_name = args.mode
+    else:
+        dataset = open_dataset(args)
+        if args.mode == "list-scenes":
+            for record in dataset.scene:
+                print(f"{record['name']}  ({record['nbr_samples']} frames)  -  {record['description']}")
+            return
+        scene_name = args.scene
+        playback = ViewerPlayback(dataset, scene_name, scene_frame_count(dataset, scene_name))
+        frames = playback.sensor_frames()
+
+    viewer: Viewer
+    if args.web:
+        viewer = WebViewer(playback, scene_name, start_frame=args.frame, port=args.web_port,
+                           max_range_m=max_range_m, fps=args.fps)
+    else:
+        viewer = MatplotlibViewer(playback, playback.total_frames, start_frame=args.frame,
+                                  max_range_m=max_range_m, fps=args.fps)
+    # Keep the existing terminal frame summaries during dataset exploration.
+    run_viewer(viewer, frames, builder, model, write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
+
+
+def open_dataset(args: argparse.Namespace):
+    """Resolve the selected dataset and the single scene stored in a recording."""
     if args.mode == "replay":
         try:
             folder = args.replay.resolve()
@@ -255,47 +339,7 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
         print("Replaying", args.scene, "from", folder, "(recording disabled)", flush=True)
     else:
         dataset = load_nuscenes_dataset(args.data_root, version=args.version)
-    if args.mode == "list-scenes":
-        for record in dataset.scene:
-            print(f"{record['name']}  ({record['nbr_samples']} frames)  -  {record['description']}")
-        return
-
-    max_range_m = None if args.max_range <= 0 else args.max_range
-    total_frames = scene_frame_count(dataset, args.scene)
-    if args.lidar_stride < 1:
-        raise ValueError("LiDAR stride must be positive")
-    builder = replace(DEFAULT_BUILDER, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
-    if args.web:
-        from world_model.viewer.web_viewer import WebViewer
-
-        def read_scene(index: int) -> tuple[Scene, SensorFrame]:
-            """Build geometry on request and retain the source image and timestamps."""
-            frame = read_sensor_frame(dataset, args.scene, index)
-            return builder.build(frame, predictions=None), frame
-
-        viewer: Viewer = WebViewer(read_scene, args.scene, total_frames, args.frame, port=args.web_port,
-                                   max_range_m=max_range_m, fps=args.fps)
-    else:
-        # Main configures the existing capture pipeline for Matplotlib playback.
-        playback = ViewerPlayback(dataset, args.scene, total_frames)
-        recorder = NuScenesRecorder()
-
-        def run_background_capture():
-            try:
-                asyncio.run(run_capture(
-                    playback.sensor_frames(),
-                    recorder.write_sensor_frame,
-                    playback.receive_scene,
-                    builder=builder,
-                    model=model,
-                ))
-            except Exception as exc:
-                playback.report_error(exc)
-
-        capture_thread = threading.Thread(target=run_background_capture, name="exploration-capture")
-        viewer = MatplotlibViewer(playback, total_frames, capture_thread, start_frame=args.frame,
-                                  max_range_m=max_range_m, fps=args.fps)
-    viewer.run()
+    return dataset
 
 
 if __name__ == "__main__":

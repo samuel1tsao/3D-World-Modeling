@@ -1,6 +1,7 @@
 """One worker call per accepted frame keeps inference and sensor geometry together."""
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -20,10 +21,12 @@ class ModelConsumer:
     model: ModelInference | None
     builder: WorldBuilder
 
-    async def run(self, subscription: Subscription, handle_scene: Callable[[Scene], None]) -> None:
+    async def run(self, subscription: Subscription, handle_scene: Callable[[Scene, SensorFrame, float], None]) -> None:
+        """Deliver geometry with its exact source, even when queued frames were skipped."""
         async for frame in subscription:
+            started = time.perf_counter()
             scene = await asyncio.to_thread(self.process_frame, frame)
-            handle_scene(scene)
+            handle_scene(scene, frame, (time.perf_counter() - started) * 1000)
 
     def process_frame(self, frame: SensorFrame) -> Scene:
         predictions = None

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sensor viewer</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; background: #101922; color: #eaf1f5; margin: 2rem auto; max-width: 1200px; padding: 0 1rem; }
+    h1 { margin-bottom: .2rem; }
+    .views { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    section { background: #1b2a37; border-radius: .5rem; padding: 1rem; }
+    img, canvas { display: block; width: 100%; height: auto; background: #0a121a; }
+    .controls { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+    button { padding: .5rem 1rem; cursor: pointer; }
+    input[type=range] { flex: 1; min-width: 180px; }
+    #error { color: #ffb4a6; }
+    small { color: #b7c8d4; }
+  </style>
+</head>
+<body>
+  <h1>Recording replay</h1>
+  <p id="scene">Loading recording…</p>
+  <div class="views">
+    <section><h2>Front camera</h2><img id="camera" alt="Recorded front camera image"></section>
+    <section><h2>Sensor points · top view</h2><canvas id="points" width="600" height="600"></canvas>
+      <p><small>LiDAR: white · Radar: cyan · Forward: up</small></p></section>
+  </div>
+  <div class="controls">
+    <button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
+    <label for="frame">Frame</label><input id="frame" type="range" min="0" value="0">
+    <span id="position"></span>
+  </div>
+  <p id="timestamps"></p><p id="error" role="alert"></p>
+  <p><small>Read-only replay. Sensor points are sampled for display. Model predictions are not shown.</small></p>
+<script>
+"use strict";
+const element = id => document.getElementById(id);
+let info, current = 0, playing = false, request = 0, timer;
+async function getJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error((await response.json()).error || "Request failed");
+  return response.json();
+}
+function stop() { playing = false; clearTimeout(timer); element("play").textContent = "Play"; }
+function draw(frame) {
+  const canvas = element("points"), ctx = canvas.getContext("2d"), range = frame.range || 60;
+  const scale = canvas.width / (2 * range);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "#324555";
+  ctx.beginPath(); ctx.moveTo(300, 0); ctx.lineTo(300, 600); ctx.moveTo(0, 300); ctx.lineTo(600, 300); ctx.stroke();
+  for (const [points, color, size] of [[frame.lidar, "#f1f7f7", 2], [frame.radar, "#55e2ef", 5]]) {
+    ctx.fillStyle = color;
+    for (const [x, y] of points) ctx.fillRect(300 - y * scale - size / 2, 300 - x * scale - size / 2, size, size);
+  }
+  ctx.fillStyle = "#ffb667"; ctx.beginPath(); ctx.arc(300, 300, 4, 0, 2 * Math.PI); ctx.fill();
+}
+async function show(index) {
+  current = Math.max(0, Math.min(info.count - 1, index));
+  const id = ++request;
+  element("frame").value = current;
+  try {
+    const frame = await getJSON("/api/frame?index=" + current);
+    if (id !== request) return;
+    element("camera").src = "data:image/jpeg;base64," + frame.image;
+    element("position").textContent = (current + 1) + " / " + info.count;
+    element("timestamps").textContent = "Capture times (µs): " +
+      Object.entries(frame.timestamps).map(([name, time]) => name + " " + time).join(" · ");
+    element("error").textContent = "";
+    draw(frame);
+    if (playing && current < info.count - 1) timer = setTimeout(() => show(current + 1), 1000 / info.fps);
+    else if (playing) stop();
+  } catch (error) { if (id === request) { stop(); element("error").textContent = error.message; } }
+}
+element("previous").onclick = () => { stop(); show(current - 1); };
+element("next").onclick = () => { stop(); show(current + 1); };
+element("play").onclick = () => {
+  if (playing) { stop(); return; }
+  playing = true; element("play").textContent = "Pause";
+  show(current === info.count - 1 ? 0 : current);
+};
+element("frame").oninput = event => { stop(); show(Number(event.target.value)); };
+getJSON("/api/replay").then(data => {
+  info = data; element("scene").textContent = data.scene;
+  element("frame").max = data.count - 1; show(data.start);
+}).catch(error => { element("error").textContent = error.message; });
+</script>
+</body>
+</html>

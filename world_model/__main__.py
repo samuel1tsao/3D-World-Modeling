@@ -18,7 +18,7 @@ if not __package__:
 import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
-from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
+from world_model.adapters import SensorFrame, load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model.models import BEVFormer, GroundTruth, ModelInference
 from world_model.models.consumer import ModelConsumer
 from world_model.pipeline.publisher import publish_sensor_frames
@@ -31,7 +31,9 @@ from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.live_source import read_live_sensor_readings
 from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
-from world_model.viewer import SceneViewer, ViewerPlayback
+from world_model.viewer import ViewerPlayback
+from world_model.viewer.viewer_interface import Viewer
+from world_model.viewer.matplotlib_viewer import MatplotlibViewer
 from world_model.world.builder import WorldBuilder
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +116,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
                         help="Keep every Nth LiDAR point (default: %(default)s)")
     parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Playback frames per second (default: %(default)s)")
+    parser.add_argument("--web", action="store_true", help="Open replay in a local browser instead of Matplotlib")
+    parser.add_argument("--web-port", type=int, default=8765, help="Local browser replay port (default: %(default)s)")
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     args = parser.parse_args(argv)
@@ -213,6 +217,10 @@ async def run_capture_command(args: argparse.Namespace, *, model: ModelInference
 def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.web and (args.mode != "replay" or args.model != "none" or model is not None):
+        raise SystemExit("--web requires --replay and --model none")
+    if args.web and not 0 <= args.web_port <= 65535:
+        raise SystemExit("--web-port must be between 0 and 65535")
     if args.count is not None and args.count < 1:
         raise ValueError("--count must be positive")
     if args.record_to is not None and args.mode not in CAPTURE_SOURCES:
@@ -254,32 +262,40 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
 
     max_range_m = None if args.max_range <= 0 else args.max_range
     total_frames = scene_frame_count(dataset, args.scene)
-    playback = ViewerPlayback(dataset, args.scene, total_frames)
-    SceneViewer(playback, total_frames, start_frame=args.frame, max_range_m=max_range_m, fps=args.fps)
-
+    if args.lidar_stride < 1:
+        raise ValueError("LiDAR stride must be positive")
     builder = replace(DEFAULT_BUILDER, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
-    recorder = NuScenesRecorder()
+    if args.web:
+        from world_model.viewer.web_viewer import WebViewer
 
-    def run_background_capture():
-        try:
-            asyncio.run(run_capture(
-                playback.sensor_frames(),
-                recorder.write_sensor_frame,
-                playback.receive_scene,
-                builder=builder,
-                model=model,
-            ))
-        except Exception as exc:
-            playback.report_error(exc)
+        def read_scene(index: int) -> tuple[Scene, SensorFrame]:
+            """Build geometry on request and retain the source image and timestamps."""
+            frame = read_sensor_frame(dataset, args.scene, index)
+            return builder.build(frame, predictions=None), frame
 
-    # Matplotlib owns the main thread. The capture loop drains after the window closes.
-    capture_thread = threading.Thread(target=run_background_capture, name="exploration-capture")
-    capture_thread.start()
-    try:
-        plt.show(block=True)
-    finally:
-        playback.close()
-        capture_thread.join()
+        viewer: Viewer = WebViewer(read_scene, args.scene, total_frames, args.frame, port=args.web_port,
+                                   max_range_m=max_range_m, fps=args.fps)
+    else:
+        # Main configures the existing capture pipeline for Matplotlib playback.
+        playback = ViewerPlayback(dataset, args.scene, total_frames)
+        recorder = NuScenesRecorder()
+
+        def run_background_capture():
+            try:
+                asyncio.run(run_capture(
+                    playback.sensor_frames(),
+                    recorder.write_sensor_frame,
+                    playback.receive_scene,
+                    builder=builder,
+                    model=model,
+                ))
+            except Exception as exc:
+                playback.report_error(exc)
+
+        capture_thread = threading.Thread(target=run_background_capture, name="exploration-capture")
+        viewer = MatplotlibViewer(playback, total_frames, capture_thread, start_frame=args.frame,
+                                  max_range_m=max_range_m, fps=args.fps)
+    viewer.run()
 
 
 if __name__ == "__main__":

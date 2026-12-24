@@ -38,11 +38,12 @@ the bus and capture waits for both queues to drain.
 ```mermaid
 sequenceDiagram
     participant App as main
-    participant UI as SceneViewer
+    participant UI as Matplotlib viewer
     participant Replay as ViewerPlayback
     participant Capture as run_capture
-    App->>UI: Create controls on the UI thread
-    App->>Capture: Start background capture with optional model
+    App->>UI: Start viewer with configured playback thread
+    UI->>UI: Create controls on the UI thread
+    UI->>Capture: Start configured background thread
     UI->>Replay: Request frame 12
     Replay->>Capture: Yield SensorFrame 12
     Capture->>Replay: Model consumer queues Scene 12
@@ -50,11 +51,22 @@ sequenceDiagram
     Replay-->>UI: Return Scene 12
     UI->>UI: Draw if frame 12 is still selected
     UI->>Replay: Close playback
-    Capture-->>App: Finish queued work and exit
+    Capture-->>UI: Finish queued work and exit
+    UI-->>App: Return after thread joins
 ```
 
 The [viewer](world_model/viewer/viewer.py) sends frame requests and draws scenes.
-[Playback](world_model/viewer/playback.py) handles the handoff. Only the inference consumer calls the model.
+[Playback](world_model/viewer/playback.py) handles the handoff. The
+[Matplotlib viewer](world_model/viewer/matplotlib_viewer.py) opens the
+window and starts the capture thread configured by `main`. It closes playback
+and joins the thread when the window closes. Only the inference consumer calls
+the model. Both the Matplotlib viewer and [web viewer](world_model/viewer/web_viewer.py)
+implement the [Viewer](world_model/viewer/viewer_interface.py) lifecycle. `main`
+configures the selected viewer and calls `run()`. For replay, it selects
+Matplotlib by default or the web viewer when `--web` is set. The web viewer
+currently supports recorded frames with inference disabled. Both viewers
+use the same `WorldBuilder` settings and draw sensor geometry from a `Scene`.
+The builder filters by range before sampling LiDAR points.
 
 | Mode | What advances the source | Display |
 | --- | --- | --- |
@@ -244,6 +256,37 @@ python -m world_model --replay recorder/2026_12_20_090405 --frame 1
 ```
 
 Replay reads the recorded scene automatically. Press Space to play or pause.
+For a read-only browser view of a completed recording, run:
+
+```shell
+python -m world_model --replay --web --model none
+```
+
+Open the printed local URL, normally http://127.0.0.1:8765. Use the slider,
+Previous, Next and Play to inspect the camera and top-down radar and LiDAR.
+The browser view does not run inference or show model predictions. LiDAR points
+are sampled using `--lidar-stride`, and `--max-range` controls the display.
+Pass a recording folder after `--replay` to select a particular run, or
+`--web-port` to choose a different local port. Press Ctrl+C in the terminal
+to stop the server.
+
+```mermaid
+flowchart LR
+    Main[main] -. opens recording and starts .-> Server[Local replay server]
+    Browser[Browser] -->|Request frame| Server
+    Server -->|Synchronous request| Reader[read_scene configured by main]
+    Reader -->|SensorFrame| Builder[WorldBuilder]
+    Builder -->|Scene| Reader
+    Reader -->|Scene and matching SensorFrame| Server
+    Server -->|Camera preview and sensor points| Browser
+```
+
+For example, selecting frame 2 reads that frame once from the recording.
+The server takes top-down points from the scene and the camera image and
+timestamps from the matching sensor frame.
+This path starts no capture consumers and creates no recording. The server
+listens on localhost, so access from another machine needs an SSH tunnel.
+
 To replay from your editor, set `DEFAULT_MODE = "replay"` in
 [the run defaults](world_model/__main__.py). Leave `DEFAULT_REPLAY_FROM = RECORDING_ROOT`
 to open the latest completed run, or set `DEFAULT_REPLAY_FROM = RECORDING_ROOT / "2026_12_20_090405"`

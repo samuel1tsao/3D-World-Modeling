@@ -22,6 +22,15 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
 class RecordingFolderTests(unittest.TestCase):
+    def test_mock_capture_does_not_create_a_recording(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
+            app.main(["--capture", "mock", "--count", "1", "--model", "none"])
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            output = Path(folder) / "mock"
+            with self.assertRaises(SystemExit):
+                app.main(["--capture", "mock", "--record-to", str(output), "--model", "none"])
+            self.assertFalse(output.exists())
+
     def test_same_second_captures_and_unfinished_runs(self):
         with tempfile.TemporaryDirectory() as folder, patch("world_model.recording.recorder.datetime") as clock:
             root = Path(folder) / "recorder"
@@ -49,7 +58,7 @@ class RecordingTests(unittest.TestCase):
             app.main([])
             second = latest_recording(Path(folder))
             self.assertNotEqual(first, second)
-            with patch.object(app, "DEFAULT_MODE", "replay"), patch.object(app, "SceneViewer") as viewer, \
+            with patch.object(app, "DEFAULT_MODE", "replay"), patch("world_model.viewer.matplotlib_viewer.SceneViewer") as viewer, \
                     patch.object(app.plt, "show"):
                 app.main([])
                 playback, count = viewer.call_args.args
@@ -63,7 +72,7 @@ class RecordingTests(unittest.TestCase):
             app.main(["--capture", "nuscenes", "--scene", "scene-0103", "--count", "2"])
             output = latest_recording(Path(folder))
             self.assertRegex(output.name, r"^\d{4}_\d{2}_\d{2}_\d{6}$")
-            with patch.object(app, "SceneViewer") as viewer, patch.object(app.plt, "show"):
+            with patch("world_model.viewer.matplotlib_viewer.SceneViewer") as viewer, patch.object(app.plt, "show"):
                 for command in (["--replay"], ["--replay", folder], ["--replay", str(output)]):
                     app.main(command)
                     playback, count = viewer.call_args.args

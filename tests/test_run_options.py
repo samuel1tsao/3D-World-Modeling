@@ -49,3 +49,16 @@ class RunOptionsTests(TestCase):
         self.assertEqual(viewer.model, "ground_truth")
         self.assertIsNone(viewer.record_to)
         self.assertIsNone(viewer.count)
+
+    def test_main_chooses_matplotlib_viewer(self):
+        with patch.object(app, "load_nuscenes_dataset") as load, \
+                patch.object(app, "scene_frame_count", return_value=4), \
+                patch.object(app, "MatplotlibViewer") as viewer:
+            app.main(["--viewer", "--model", "none"])
+
+        playback, count, capture_thread = viewer.call_args.args
+        self.assertIs(playback.dataset, load.return_value)
+        self.assertEqual(count, 4)
+        self.assertFalse(capture_thread.is_alive())
+        self.assertEqual(viewer.call_args.kwargs["start_frame"], app.DEFAULT_START_FRAME)
+        viewer.return_value.run.assert_called_once_with()

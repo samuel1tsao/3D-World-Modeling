@@ -91,12 +91,13 @@ def run_synthetic_demo() -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    latest_replay = object()
     parser = argparse.ArgumentParser(
         description=f"Run the 3D world model or capture sensor frames (default mode: {DEFAULT_MODE}).",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--viewer", dest="mode", action="store_const", const="viewer", help="Explore nuScenes")
-    mode.add_argument("--replay", nargs="?", type=Path, metavar="FOLDER", const=RECORDING_ROOT,
+    mode.add_argument("--replay", nargs="?", type=Path, metavar="FOLDER", const=latest_replay,
                       help="View a recording folder (omit FOLDER for the latest completed capture)")
     mode.add_argument("--list-scenes", dest="mode", action="store_const", const="list-scenes",
                       help="List available scenes in the dataset and exit")
@@ -121,6 +122,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Playback frames per second (default: %(default)s)")
     parser.add_argument("--web", action="store_true", help="Serve replay or live/mock preview in a browser")
     parser.add_argument("--web-port", type=int, default=8765, help="Local browser port (default: %(default)s)")
+    parser.add_argument("--recordings-root", type=Path, default=None, help="Folder containing completed recordings")
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     args = parser.parse_args(argv)
@@ -129,10 +131,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Preserve the original annotation-only command without creating a model.
     if args.model == "ground_truth":
         args.model = "none"
+    replay_default = args.recordings_root or DEFAULT_REPLAY_FROM
+    args.recordings_root = args.recordings_root or RECORDING_ROOT
     if args.replay is not None:
         args.mode = "replay"
+        if args.replay is latest_replay:
+            args.replay = args.recordings_root
     elif args.mode == "replay":
-        args.replay = DEFAULT_REPLAY_FROM
+        args.replay = replay_default
     elif args.mode in CAPTURE_SOURCES:
         if args.record_to is None:
             args.record_to = DEFAULT_RECORD_TO
@@ -206,7 +212,7 @@ async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder
     dataset = load_nuscenes_dataset(args.data_root, version=args.version)
     frames = read_nuscenes_frames(dataset, args.scene, args.count)
     recorder = NuScenesRecorder(args.record_to, source_dataset=dataset, source_scene=args.scene,
-                                recording_root=RECORDING_ROOT)
+                                recording_root=args.recordings_root)
     if recorder.output is not None:
         print("Recording", args.scene, "to", recorder.output, flush=True)
     skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model, builder=builder)
@@ -283,8 +289,8 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
     nuscenes_scene = args.scene
     initial = ViewerPlayback(None, "", 0)
     if mode == "replay":
-        uses_library = args.replay.resolve() == RECORDING_ROOT.resolve()
-        if not uses_library or completed_recordings(RECORDING_ROOT):
+        uses_library = args.replay.resolve() == args.recordings_root.resolve()
+        if not uses_library or completed_recordings(args.recordings_root):
             dataset = open_dataset(args)
             initial = ViewerPlayback(dataset, args.scene, scene_frame_count(dataset, args.scene))
 
@@ -315,7 +321,7 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
             active_feed = (source, feed)
 
         viewer = WebViewer(initial, nuscenes_scene, start_frame=args.frame, port=args.web_port,
-                           max_range_m=builder.max_range_m, fps=args.fps, recordings_root=RECORDING_ROOT,
+                           max_range_m=builder.max_range_m, fps=args.fps, recordings_root=args.recordings_root,
                            mode=mode, load_nuscenes=load_nuscenes, live_feed=live_feed,
                            start_live_feed=start_live_feed, stop_live_feed=stop_live_feed)
         run_viewer(viewer, initial.sensor_frames(), builder, model,
@@ -378,7 +384,7 @@ def open_dataset(args: argparse.Namespace):
     if args.mode == "replay":
         try:
             folder = args.replay.resolve()
-            if folder == RECORDING_ROOT.resolve():
+            if folder == args.recordings_root.resolve():
                 folder = latest_recording(folder)
             dataset = load_nuscenes_dataset(folder, version=RECORDING_VERSION)
         except FileNotFoundError as exc:

@@ -158,6 +158,8 @@ class WebViewerReplayTests(unittest.TestCase):
                     with self.assertRaises(HTTPError) as error:
                         urlopen(Request(url + "/api/replay", headers={"Host": "untrusted.example"}))
                     self.assertEqual(error.exception.code, 403)
+                    with urlopen(Request(url + "/api/viewer", headers={"Host": "127.0.0.1:8769"})) as response:
+                        self.assertEqual(json.load(response)["source"], "replay")
                     with urlopen(url + "/api/viewer?source=nuscenes&scene=scene-0061", timeout=10) as response:
                         nuscenes = json.load(response)
                     self.assertIn("scene-0061", nuscenes["scenes"])
@@ -211,9 +213,8 @@ class WebViewerReplayTests(unittest.TestCase):
                     thread.join()
 
             with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer, \
-                    patch.object(app, "RECORDING_ROOT", root), \
                     patch.object(app, "read_live_sensor_readings", lambda: mock_sensor_readings(1)):
-                app.main(["--replay", str(output), "--web", "--web-port", "0", "--model", "none",
+                app.main(["--replay", "--recordings-root", str(root), "--web", "--web-port", "0", "--model", "none",
                           "--frame", "1", "--fps", "8", "--max-range", "30", "--lidar-stride", "3"])
                 writer.assert_not_called()
             self.assertFalse(output.exists())

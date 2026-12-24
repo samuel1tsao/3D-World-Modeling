@@ -101,8 +101,11 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             return self.nuscenes_source(query.get("scene", [None])[0])
 
         def host_allowed(self) -> bool:
-            port = self.server.server_port
-            return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
+            # SSH forwarding can use a different port on the browser's machine.
+            host, separator, port = self.headers.get("Host", "").lower().partition(":")
+            return host in ("127.0.0.1", "localhost") and (
+                not separator or (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535)
+            )
 
         def local_action_allowed(self) -> bool:
             origin = self.headers.get("Origin")

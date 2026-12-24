@@ -362,6 +362,82 @@ selected in the picker. Press Ctrl+C in the terminal to stop both processes.
 For normal operation on Thor, run the viewer directly with
 `python -m world_model --replay --web`.
 
+### Deploy the viewer to Thor
+
+```mermaid
+flowchart LR
+    Local[Bash in local checkout] -->|Default: SSH browser tunnel| Service[Viewer systemd service]
+    Local -->|Deploy: archive via SSH over Tailscale| Thor[Thor staging folder]
+    Thor -->|Validate and swap Python package| Service[Viewer systemd service]
+    Service -->|Responds on localhost| Health[HTTP health check]
+    Health -->|On failure| Restore[Restore previous package]
+```
+
+Run the deployment from Git Bash on Windows or Bash on Linux with OpenSSH and
+`tar` available. Upload and activation share one SSH connection.
+For an existing viewer service, the command uses the project's directory
+configured in the unit. If the service is absent, it looks for one checkout
+under the SSH user's home directory. Use `--root` to select a checkout or
+`--service` to use a different systemd unit.
+The default target is `sam@100.107.49.117` and the default viewer port is 8765.
+Deployments use `world-model-viewer.service` when it exists and fall back to
+`thor-world-dashboard.service` for Thor's original setup.
+
+```bash
+bash deploy/deploy-thor-viewer.sh             # View the existing service
+bash deploy/deploy-thor-viewer.sh --deploy    # Deploy origin/main, then view
+bash deploy/deploy-thor-viewer.sh --snapshot  # Deploy the working copy, then view
+```
+
+Open [the tunneled viewer](http://127.0.0.1:8765/) after signing in and keep the
+terminal open. Use `--local-port` if port 8765 is taken on your computer. Use
+`--no-open` when a deployment should exit after its health check.
+
+To migrate Thor's existing user service and deploy the local snapshot in one run:
+
+```bash
+bash deploy/deploy-thor-viewer.sh --migrate-service --snapshot
+```
+
+This preserves the old unit file and disables its autostart after the new service
+passes the health check. The new unit starts the viewer in replay mode and reuses
+the recording library from the old dashboard's startup command.
+If migration fails, the command restores the old package
+and starts the old service again if it was running. To roll back a successful
+migration later, stop and disable `world-model-viewer.service`, restore the
+printed package backup, and start `thor-world-dashboard.service` again. Enable the
+old service again if it previously started automatically.
+
+`--deploy` fetches `origin/main` and archives `world_model/` from
+the exact commit it prints. This updates the remote-tracking branch while
+preserving your checkout and local edits. Use `--snapshot` to deploy your working
+copy, including edits and new non-ignored files. A dry run lists the selected
+files or prints the tunnel URL and skips SSH. A dry run with `--deploy` still
+fetches GitHub. The view-only and snapshot dry runs work offline.
+If `origin/main` predates the web viewer, use `--snapshot` to test your local
+viewer until those changes are merged.
+
+The same script runs on Thor to activate the upload. It uses Thor's existing
+dependencies and leaves data and recordings in place.
+SSH password login normally prompts once. For an
+existing system service, pass `--system --service <name>` with
+passwordless permission to manage that unit. Use `--python` if Python is
+outside the project's `.venv/bin/python`.
+
+On a first deployment with an unused viewer port, the command creates
+and starts a user service for the web viewer in replay mode. A system service
+or a user service with lingering enabled can keep running after SSH logout.
+See the [systemd loginctl documentation](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html#enable-linger%20%5BUSER%E2%80%A6%5D).
+The command waits
+for the viewer's HTTP endpoint after restart. If restart or the check fails,
+it restores the previous package and starts the old service if it was running.
+On success, the command prints the backup directory. To roll back manually,
+stop that viewer service, move the current `world_model` folder aside, rename
+the printed `previous` folder to `world_model` at the project root, and start
+the service again.
+
+### Replay from an editor
+
 To replay from your editor, set `DEFAULT_MODE = "replay"` in
 [the run defaults](world_model/__main__.py). Leave `DEFAULT_REPLAY_FROM = RECORDING_ROOT`
 to open the latest completed run, or set `DEFAULT_REPLAY_FROM = RECORDING_ROOT / "2026_12_20_090405"`

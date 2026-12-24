@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
-from world_model.models import BEVFormer, GroundTruth, ModelInference
+from world_model.models import BEVFormer, ModelInference
 from world_model.models.consumer import ModelConsumer
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
@@ -51,7 +51,7 @@ DEFAULT_VERSION = "v1.0-mini"
 DEFAULT_SCENE = "scene-0061"  # Scene name or token
 
 # Model inference and world building
-DEFAULT_MODEL = "ground_truth"  # "ground_truth", "yolo_depth", "bevformer" or "none"
+DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth", "bevformer".
 DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
 BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
 WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
@@ -108,12 +108,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
     parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
-    inference = parser.add_mutually_exclusive_group()
-    inference.add_argument("--model", choices=("ground_truth", "yolo_depth", "bevformer", "none"),
-                           help="Inference for world building (default: %(default)s)")
-    inference.add_argument("--annotations", dest="model", action="store_const", const="ground_truth")
-    inference.add_argument("--no-annotations", dest="model", action="store_const", const="none")
-    parser.set_defaults(model=DEFAULT_MODEL)
+    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "bevformer", "none"),
+                        default=DEFAULT_MODEL, help="Model or annotation-only preset (default: %(default)s)")
+    parser.add_argument("--annotations", action=argparse.BooleanOptionalAction,
+                        help="Show dataset labels independently of inference (default: on except for --model none)")
     parser.add_argument("--max-range", type=float, default=DEFAULT_MAX_RANGE_M,
                         help="Horizontal crop radius in meters (0 = no crop, default: %(default)s)")
     parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
@@ -124,6 +122,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     args = parser.parse_args(argv)
+    if args.annotations is None:
+        args.annotations = args.model != "none"
+    # Preserve the original annotation-only command without creating a model.
+    if args.model == "ground_truth":
+        args.model = "none"
     if args.replay is not None:
         args.mode = "replay"
     elif args.mode == "replay":
@@ -142,8 +145,6 @@ def select_inference_model(name: str) -> ModelInference | None:
     """Select the inference implementation and load any required weights once."""
     if name == "none":
         return None
-    if name == "ground_truth":
-        return GroundTruth()
     if name == "yolo_depth":
         from world_model.models.yolo_depth import load_yolo_depth
         return load_yolo_depth(WEIGHTS_ROOT)
@@ -188,7 +189,7 @@ async def run_capture(
     return model_subscription.dropped
 
 
-async def run_capture_command(args: argparse.Namespace, *, model: ModelInference | None = None) -> None:
+async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder, model: ModelInference | None) -> None:
     """Connect the selected source to the capture consumers."""
     def handle_scene(scene: Scene) -> None:
         grid = scene.occupancy_grid
@@ -197,7 +198,7 @@ async def run_capture_command(args: argparse.Namespace, *, model: ModelInference
     if args.mode != "nuscenes":
         if args.record_to is not None:
             raise SystemExit("Live and mock capture cannot write recordings")
-        await run_capture(sensor_frames(args), log_sensor_frame, handle_scene, model=model)
+        await run_capture(sensor_frames(args), log_sensor_frame, handle_scene, model=model, builder=builder)
         return
 
     dataset = load_nuscenes_dataset(args.data_root, version=args.version)
@@ -206,7 +207,7 @@ async def run_capture_command(args: argparse.Namespace, *, model: ModelInference
                                 recording_root=RECORDING_ROOT)
     if recorder.output is not None:
         print("Recording", args.scene, "to", recorder.output, flush=True)
-    skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model)
+    skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model, builder=builder)
     await asyncio.to_thread(recorder.finish)
     if recorder.output is not None:
         print("Recorded", len(recorder.samples), "frames in", recorder.output)
@@ -279,16 +280,16 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
     if args.mode not in ("synthetic", "list-scenes"):
         if model is None:
             model = select_inference_model(args.model)
-        print("Mode", args.mode, "model", type(model).__name__ if model else "none", flush=True)
+        print("Mode", args.mode, "model", type(model).__name__ if model else "none",
+              "annotations", "if available" if args.annotations else "off", flush=True)
         if args.mode in ("viewer", "nuscenes"):
             print("Input", args.data_root, args.version, args.scene, flush=True)
-    max_range_m = None if args.max_range <= 0 else args.max_range
-    builder = replace(DEFAULT_BUILDER, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
+    builder = replace(DEFAULT_BUILDER, include_annotations=args.annotations)
     if (args.web or args.mode in ("viewer", "replay")) and args.lidar_stride < 1:
         raise ValueError("LiDAR stride must be positive")
     if args.mode in CAPTURE_SOURCES and not args.web:
         try:
-            asyncio.run(run_capture_command(args, model=model))
+            asyncio.run(run_capture_command(args, builder=builder, model=model))
         except NotImplementedError as exc:
             raise SystemExit(str(exc)) from exc
         return
@@ -296,6 +297,8 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
         run_synthetic_demo()
         return
 
+    max_range_m = None if args.max_range <= 0 else args.max_range
+    builder = replace(builder, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
     playback = None
     if args.mode in ("mock", "live"):
         if args.record_to is not None:

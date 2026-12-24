@@ -1,5 +1,6 @@
 """Build one display scene from the sensor frame and optional model geometry."""
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -14,10 +15,15 @@ class WorldBuilder:
     lidar_stride: int = 1
     grid_range_m: float = 50.0
     cell_size_m: float = 0.25
+    include_annotations: bool = True
 
     def build(self, frame: SensorFrame, predictions: Scene | None) -> Scene:
+        annotations = frame.annotations if self.include_annotations else None
+        if annotations is not None and annotations.frame_id != frame.frame_id:
+            logging.getLogger(__name__).warning("Ignoring mismatched annotations for %s", frame.frame_id)
+            annotations = None
         sensors = scene_from_sensor_frame(
-            frame, max_range_m=self.max_range_m, lidar_stride=self.lidar_stride,
+            frame, annotations, max_range_m=self.max_range_m, lidar_stride=self.lidar_stride,
         )
         if predictions is None:
             return sensors
@@ -30,10 +36,8 @@ class WorldBuilder:
                           if np.linalg.norm(box.corners_m.mean(axis=0)[:2]) <= self.max_range_m)
             points = tuple(cloud.within_range(self.max_range_m) for cloud in points)
 
-        return Scene(
-            frame_id=frame.frame_id,
-            title=sensors.title,
-            cameras=sensors.cameras,
+        return replace(
+            sensors,
             boxes=boxes,
             points=sensors.points + points,
             occupancy_grid=grid,

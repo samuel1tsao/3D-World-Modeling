@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from world_model import Scene
 from world_model.adapters import SensorFrame, read_sensor_frame
+from world_model.adapters.sensor_frames import resolve_scene
 
 
 class ViewerPlayback:
@@ -19,6 +20,13 @@ class ViewerPlayback:
         self.results = queue.SimpleQueue()
         self.frame_indices = {}
         self.closed = False
+
+    def time_bounds_us(self) -> tuple[int, int]:
+        """Read the first and last sample times without loading any sensor files."""
+        scene = resolve_scene(self.dataset, self.scene)
+        first = self.dataset.get("sample", scene["first_sample_token"])
+        last = self.dataset.get("sample", scene["last_sample_token"])
+        return first["timestamp"], last["timestamp"]
 
     def request_frame(self, index):
         if not self.closed:

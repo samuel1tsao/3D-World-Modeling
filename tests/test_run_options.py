@@ -8,9 +8,16 @@ from world_model import __main__ as app
 class RunOptionsTests(TestCase):
     def test_model_override_applies_once(self):
         with patch.multiple(app, DEFAULT_MODEL="ground_truth", BEVFORMER_BACKEND=lambda frame: []):
-            self.assertIsNone(app.select_inference_model(app.parse_args(["--model", "none"]).model))
-            self.assertIsInstance(app.select_inference_model(app.parse_args(["--model", "bevformer"]).model), app.BEVFormer)
-            self.assertIsInstance(app.select_inference_model(app.parse_args([]).model), app.GroundTruth)
+            sensors = app.parse_args(["--model", "none"])
+            self.assertIsNone(app.select_inference_model(sensors.model))
+            self.assertFalse(sensors.annotations)
+            model_only = app.parse_args(["--model", "bevformer", "--no-annotations"])
+            self.assertIsInstance(app.select_inference_model(model_only.model), app.BEVFormer)
+            self.assertFalse(model_only.annotations)
+            self.assertTrue(app.parse_args(["--model", "bevformer"]).annotations)
+            defaults = app.parse_args([])
+            self.assertIsNone(app.select_inference_model(defaults.model))
+            self.assertTrue(defaults.annotations)
 
     def test_default_launch_opens_viewer_after_one_off_capture(self):
         self.assertEqual(app.parse_args(["--capture", "nuscenes"]).mode, "nuscenes")
@@ -46,7 +53,8 @@ class RunOptionsTests(TestCase):
 
         self.assertEqual(viewer.mode, "viewer")
         self.assertEqual(viewer.frame, 12)
-        self.assertEqual(viewer.model, "ground_truth")
+        self.assertEqual(viewer.model, "none")
+        self.assertTrue(viewer.annotations)
         self.assertIsNone(viewer.record_to)
         self.assertIsNone(viewer.count)
 

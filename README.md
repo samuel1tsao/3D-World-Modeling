@@ -15,10 +15,10 @@ flowchart TB
     B -->|Optional ordered queue| R[Recorder consumer]
     R --> L[Frame log and optional export]
     B -->|Latest frame| M[ModelConsumer.run]
-    M -->|Worker thread| I[ModelInference.predict]
+    M -->|Sensors without labels on worker thread| I[ModelInference.predict]
     I -->|Predicted Scene| W[WorldBuilder.build]
-    M -->|Same SensorFrame| W
-    W -->|Combined Scene with grid| V[Viewer or terminal]
+    M -->|Original frame with optional labels| W
+    W -->|Scene with separate labels and predictions| V[Viewer or terminal]
 ```
 
 [run_capture](world_model/__main__.py) subscribes the model consumer and any configured writer before starting the
@@ -206,15 +206,16 @@ Display range and LiDAR stride do not change model inputs. The adapter attaches 
 For each frame, the consumer runs two synchronous calls on a background worker.
 
 ```python
-predictions = model.predict(frame) if model else None
+model_input = replace(frame, annotations=None) if frame.annotations is not None else frame
+predictions = model.predict(model_input) if model else None
 scene = builder.build(frame, predictions)
 ```
 
-Both calls use [Scene](world_model/geometry/scene.py). For example, GroundTruth returns a
-scene with one box for each annotated car or other object. [WorldBuilder](world_model/world/builder.py)
-fills their footprints on the grid, then adds camera, radar and LiDAR geometry for display.
-Only predicted geometry fills the grid. The viewer draws both panels from the same scene.
-With no predictions (`None`), it shows the sensors without a grid.
+The model shares the sensor arrays with the original frame. [WorldBuilder](world_model/world/builder.py)
+keeps dataset labels in `Scene.ground_truth_boxes` and predicted boxes in `Scene.boxes`.
+Missing or disabled labels give `None`. A labelled frame with no visible objects gives `()`.
+Only predicted boxes and points fill the occupancy grid. If inference is off or returns
+`None`, both viewers can still show the sensors and available labels without a grid.
 
 Choose `DEFAULT_MODEL` in [the run defaults](world_model/__main__.py) or override it for one run.
 
@@ -224,10 +225,13 @@ python -m world_model --viewer --model none
 python -m world_model --viewer --model yolo_depth
 ```
 
-| Model | What it returns |
+Use `--annotations` or `--no-annotations` to show or hide labels independently of the model.
+Labels are enabled by default except with `--model none`.
+
+| Model option | Behavior |
 | --- | --- |
-| [ground_truth](world_model/models/ground_truth.py) (default) | Returns annotated 3D boxes without loading weights. A labelled empty frame has an all-unknown grid. Missing annotations leave the grid unavailable. |
-| none | Bypasses inference and shows sensor data. The older flags `--annotations` and `--no-annotations` select ground truth and none respectively. |
+| ground_truth (default) | Shorthand for `--model none --annotations`. Shows dataset boxes without running inference. |
+| none | Skips inference and shows sensors alone by default. |
 | [yolo_depth](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
 | [bevformer](world_model/models/bevformer.py) | Returns rig-frame boxes. Configure `BEVFORMER_BACKEND` in `__main__.py` with a calibrated predictor before CLI selection. |
 
@@ -288,9 +292,20 @@ python -m world_model --replay --web --model none
 
 Open the printed local URL, normally http://127.0.0.1:8765. Use the slider,
 Previous, Next and Play to inspect the camera and top-down radar and LiDAR.
-With `--model none` the browser shows sensor data alone. To check synchronized
-boxes and occupancy on annotated nuScenes Mini data, run
+The clock shows elapsed time and total duration from the first through the
+last sample. Changing `--fps` changes playback speed while the clock follows
+the recorded timestamps.
+
+In playback and live preview, toggle LiDAR, radar and occupancy independently
+above the top view. The browser redraws the current frame and keeps your
+choices as frames advance. Turning off occupancy leaves box outlines visible.
+Occupancy is unavailable when the frame has no grid.
+
+The browser shows ground truth in green and predicted boxes in amber. Each count
+reflects the visible range. To inspect labelled nuScenes Mini frames, run
 `python -m world_model --viewer --web --scene scene-0061 --model ground_truth`.
+Switch to `--model yolo_depth` to see predicted occupancy alongside labels.
+This model produces points, so the predicted box count stays at zero.
 The builder applies `--max-range` before sampling LiDAR with `--lidar-stride`.
 Pass a recording folder after `--replay` to select a particular run, or
 `--web-port` to choose a different local port. Press Ctrl+C in the terminal

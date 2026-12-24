@@ -11,6 +11,17 @@
     section { background: #1b2a37; border-radius: .5rem; padding: 1rem; }
     img, canvas { display: block; width: 100%; height: auto; background: #0a121a; }
     .controls:not([hidden]) { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+    #position, #time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #time { color: #b7c8d4; }
+    #layers { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; margin-bottom: .8rem; }
+    #layers label { display: inline-flex; align-items: center; gap: .4rem; padding: .25rem 0; cursor: pointer; }
+    #layers input { margin: 0; width: 1rem; height: 1rem; accent-color: currentColor; color: inherit; }
+    #layers label:has(:disabled) { color: #a2b0b9; cursor: default; }
+    .lidar { color: #f1f7f7; }
+    .radar { color: #55e2ef; }
+    .occupancy { color: #c4a4ff; }
+    #ground-truth { color: #66ee99; }
+    #predictions { color: #ffbd69; }
     button { padding: .5rem 1rem; cursor: pointer; }
     input[type=range] { flex: 1; min-width: 180px; }
     #error { color: #ffb4a6; }
@@ -21,22 +32,35 @@
   <h1 id="title">Sensor viewer</h1>
   <p id="scene">Connecting…</p>
   <p id="processing"></p>
-  <div class="views">
-    <section><h2>Front camera</h2><img id="camera" alt="Front camera image"></section>
-    <section><h2>Sensor points · top view</h2><canvas id="points" width="600" height="600"></canvas>
-      <p><small>LiDAR: white · Radar: cyan · Model occupancy and boxes: green · Forward: up</small></p></section>
-  </div>
   <div class="controls" id="controls" hidden>
     <button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
     <label for="frame">Frame</label><input id="frame" type="range" min="0" value="0">
     <span id="position"></span>
+    <span id="time" aria-label="Elapsed time and duration"></span>
+  </div>
+  <div class="views">
+    <section><h2>Front camera</h2><img id="camera" alt="Front camera image"></section>
+    <section><h2>Sensor points · top view</h2>
+      <div id="layers" role="group" aria-label="Visible layers">
+        <label class="lidar"><input type="checkbox" id="lidar" checked>LiDAR</label>
+        <label class="radar"><input type="checkbox" id="radar" checked>Radar</label>
+        <label class="occupancy"><input type="checkbox" id="occupancy" checked>Occupancy<span id="availability"></span></label>
+      </div>
+      <canvas id="points" width="600" height="600"></canvas>
+      <p><small><span id="ground-truth"></span> · <span id="predictions"></span> · Forward: up</small></p></section>
   </div>
   <p id="timestamps"></p><p id="error" role="alert"></p>
   <p><small>Recording disabled. Sensor points are sampled for display.</small></p>
 <script>
 "use strict";
 const element = id => document.getElementById(id);
-let info, current = 0, playing = false, request = 0, timer;
+let info, current = 0, playing = false, request = 0, timer, displayedFrame;
+function playbackTime(us) {
+  const ms = Math.round(us / 1000);
+  const minutes = String(Math.floor(ms / 60000)).padStart(2, "0");
+  const seconds = String(Math.floor(ms / 1000) % 60).padStart(2, "0");
+  return minutes + ":" + seconds + "." + String(ms % 1000).padStart(3, "0");
+}
 async function getJSON(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error((await response.json()).error || "Request failed");
@@ -53,32 +77,54 @@ async function draw(frame, id) {
   if (id !== undefined && id !== request) return;
   element("camera").replaceWith(camera);
   element("processing").textContent = "Processing " + frame.processing_ms.toFixed(1) + " ms · " +
-    (frame.cell_size === null ? "No model output" :
-      frame.boxes.length + " boxes · " + frame.occupied.length + " occupied cells");
+    (frame.cell_size === null ? "No model output" : frame.occupied.length + " occupied cells");
+  element("ground-truth").textContent = "Ground truth: " +
+    (frame.ground_truth_boxes === null ? "0 (unavailable)" : frame.ground_truth_boxes.length);
+  element("predictions").textContent = "Predicted boxes: " + frame.boxes.length;
   element("timestamps").textContent = "Capture times (µs): " +
     Object.entries(frame.timestamps).map(([name, time]) => name + " " + time).join(" · ");
+  if (!info.live) {
+    element("position").textContent = (frame.index + 1) + " / " + info.count;
+    element("time").textContent = playbackTime(frame.elapsed_us) + " / " + playbackTime(info.duration_us);
+  }
+  element("occupancy").disabled = frame.cell_size === null;
+  element("availability").textContent = frame.cell_size === null ? "(unavailable)" : "";
+  displayedFrame = frame;
+  drawTopView(frame);
+}
+element("layers").onchange = () => {
+  if (displayedFrame) drawTopView(displayedFrame);
+};
+function drawTopView(frame) {
   const canvas = element("points"), ctx = canvas.getContext("2d"), range = frame.range || 60;
   const scale = canvas.width / (2 * range);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = "#324555";
   ctx.beginPath(); ctx.moveTo(300, 0); ctx.lineTo(300, 600); ctx.moveTo(0, 300); ctx.lineTo(600, 300); ctx.stroke();
-  ctx.fillStyle = "#66ee9966";
-  const cell = Math.max(1, frame.cell_size * scale);
-  for (const [x, y] of frame.occupied)
-    ctx.fillRect(300 - y * scale - cell / 2, 300 - x * scale - cell / 2, cell, cell);
-  for (const [points, color, size] of [[frame.lidar, "#f1f7f7", 2], [frame.radar, "#55e2ef", 5]]) {
-    ctx.fillStyle = color;
+  function drawLayer(name, points, size) {
+    const toggle = element(name);
+    if (toggle.disabled || !toggle.checked) return;
+    ctx.fillStyle = getComputedStyle(toggle).color;
     for (const [x, y] of points) ctx.fillRect(300 - y * scale - size / 2, 300 - x * scale - size / 2, size, size);
   }
-  ctx.strokeStyle = "#66ee99";
-  ctx.beginPath();
-  for (const box of frame.boxes) {
-    for (const [[x, y], [u, v]] of box) {
-      ctx.moveTo(300 - y * scale, 300 - x * scale);
-      ctx.lineTo(300 - v * scale, 300 - u * scale);
+  ctx.globalAlpha = .55;
+  drawLayer("occupancy", frame.occupied, Math.max(1, frame.cell_size * scale));
+  ctx.globalAlpha = 1;
+  drawLayer("lidar", frame.lidar, 2);
+  drawLayer("radar", frame.radar, 5);
+  function drawBoxes(id, boxes) {
+    ctx.strokeStyle = getComputedStyle(element(id)).color;
+    ctx.beginPath();
+    for (const box of boxes) {
+      for (const [[x, y], [u, v]] of box) {
+        ctx.moveTo(300 - y * scale, 300 - x * scale);
+        ctx.lineTo(300 - v * scale, 300 - u * scale);
+      }
     }
+    ctx.stroke();
   }
-  ctx.stroke();
+  drawBoxes("ground-truth", frame.ground_truth_boxes ?? []);
+  drawBoxes("predictions", frame.boxes);
   ctx.fillStyle = "#ffb667"; ctx.beginPath(); ctx.arc(300, 300, 4, 0, 2 * Math.PI); ctx.fill();
 }
 async function show(index) {
@@ -90,7 +136,6 @@ async function show(index) {
     if (id !== request) return;
     await draw(frame, id);
     if (id !== request) return;
-    element("position").textContent = (current + 1) + " / " + info.count;
     element("error").textContent = "";
     if (playing && current < info.count - 1) timer = setTimeout(() => show(current + 1), 1000 / info.fps);
     else if (playing) stop();

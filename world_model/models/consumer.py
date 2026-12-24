@@ -3,7 +3,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from world_model import Scene
 from world_model.adapters import SensorFrame
@@ -32,7 +32,9 @@ class ModelConsumer:
         predictions = None
         if self.model is not None:
             try:
-                predictions = self.model.predict(frame)
+                # Share sensor arrays while keeping reference labels out of inference.
+                model_input = replace(frame, annotations=None) if frame.annotations is not None else frame
+                predictions = self.model.predict(model_input)
                 if predictions is not None and predictions.frame_id != frame.frame_id:
                     raise ValueError("Prediction belongs to a different frame")
             except Exception:

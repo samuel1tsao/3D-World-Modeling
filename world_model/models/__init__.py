@@ -1,7 +1,6 @@
 """Model inference implementations."""
 from .interface import ModelInference
 from .bevformer import BEVFormer
-from .ground_truth import GroundTruth
 from .yolo_depth import ImageDetection, YoloLidar
 
 # Keep the original import for callers supplying their own depth detections.

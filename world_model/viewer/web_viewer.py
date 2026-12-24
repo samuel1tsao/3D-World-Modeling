@@ -11,10 +11,15 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 from PIL import Image
 
-from world_model import Scene
+from world_model import Box3D, Scene
 from world_model.adapters import SensorFrame
 from .playback import ViewerPlayback
 from .web_preview import WebPreview
+
+
+def box_edges_xy(boxes: tuple[Box3D, ...]) -> list:
+    """Project each rig-frame box onto the top view."""
+    return [[box.corners_m[[a, b], :2].tolist() for a, b in box.EDGES] for box in boxes]
 
 
 def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: str, start_frame: int, *,
@@ -26,6 +31,10 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
         raise ValueError(f"Invalid start frame {start_frame} for {total_frames} frames")
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError("FPS must be positive and finite")
+    viewer_info = dict(live=live, scene=scene, count=total_frames, start=start_frame, fps=fps)
+    if playback is not None:
+        first_us, last_us = playback.time_bounds_us()
+        viewer_info["duration_us"] = last_us - first_us
 
     class ViewerHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -53,7 +62,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                 page = Path(__file__).with_name("web_viewer.html").read_bytes()
                 self.respond(200, page, "text/html; charset=utf-8")
             elif request.path == "/api/viewer" or (not live and request.path == "/api/replay"):
-                self.json_response(200, dict(live=live, scene=scene, count=total_frames, start=start_frame, fps=fps))
+                self.json_response(200, viewer_info)
             elif request.path == "/api/latest" and live:
                 snapshot = preview.snapshot()
                 age = None if snapshot.received is None else time.monotonic() - snapshot.received
@@ -75,7 +84,10 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     previous = preview.snapshot().sequence
                     playback.request_frame(index)
                     snapshot = preview.wait_for_frame(index, previous)
-                    self.send_frame(*snapshot.latest, snapshot.processing_ms, {"index": index})
+                    display_scene, frame = snapshot.latest
+                    self.send_frame(display_scene, frame, snapshot.processing_ms, {
+                        "index": index, "elapsed_us": frame.reference_timestamp_us - first_us,
+                    })
                 except (OSError, ValueError, KeyError) as error:
                     self.json_response(500, {"error": str(error)})
             else:
@@ -89,6 +101,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             # Sensor layers precede any model point clouds in WorldBuilder.
             lidar, radar = display_scene.points[:2]
             grid = display_scene.occupancy_grid
+            ground_truth = display_scene.ground_truth_boxes
             occupied = []
             if grid is not None:
                 occupied = ((np.argwhere(grid.occupied) + .5) * grid.resolution_m - grid.range_m).tolist()
@@ -99,8 +112,8 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                 "lidar": lidar.xyz_m[:, :2].tolist(), "radar": radar.xyz_m[:, :2].tolist(),
                 "processing_ms": processing_ms, "occupied": occupied,
                 "cell_size": grid.resolution_m if grid is not None else None,
-                "boxes": [[box.corners_m[[a, b], :2].tolist() for a, b in box.EDGES]
-                          for box in display_scene.boxes],
+                "boxes": box_edges_xy(display_scene.boxes),
+                "ground_truth_boxes": box_edges_xy(ground_truth) if ground_truth is not None else None,
                 "range": max_range_m,
             })
 

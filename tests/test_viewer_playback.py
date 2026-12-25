@@ -25,7 +25,8 @@ class ViewerPlaybackTests(unittest.TestCase):
             viewer = SceneViewer(playback, 3, start_frame=1)
             self.addCleanup(plt.close, viewer.fig)
             self.addCleanup(viewer.on_close, None)
-            self.assertEqual(playback.requests.get_nowait(), 1)
+            _, scene, index, _, _ = playback.requests.get_nowait()
+            self.assertEqual((scene, index), ("test", 1))
             capture.assert_not_called()
 
     def test_grid_and_radar_align_and_clear_on_missing_occupancy(self):

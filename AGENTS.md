@@ -22,6 +22,17 @@
 | `viewer/` | Handle user interaction and playback |
 | `rendering/` | Draw scenes |
 
+## Recording and viewer contracts
+
+- Record only assembled `SensorFrame` data. Use the nuScenes dataset structure
+  accepted by the existing reader.
+- Mock capture simulates sensor delivery without writing recordings.
+  Replay is read-only and must never create a recording.
+- Keep recording independent of visualization and inference. Capture must
+  work without a viewer.
+- Treat live and replay as data source modes. Web and Matplotlib are viewer
+  implementations. Keep these choices separate in code and documentation.
+
 ## Development workflow
 
 - Keep `world_model/__main__.py` runnable directly from an IDE. Group editable

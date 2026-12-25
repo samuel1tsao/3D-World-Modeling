@@ -6,7 +6,7 @@ import numpy as np
 from world_model import Box3D, PointCloud, Scene
 from world_model.world.builder import WorldBuilder
 from world_model.adapters import FrameAnnotations
-from world_model.models import GroundTruth, ImageDetection, YoloLidar
+from world_model.models import ImageDetection, YoloLidar
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.world.occupancy import rasterize
@@ -38,14 +38,19 @@ class InferenceTests(unittest.IsolatedAsyncioTestCase):
         await frames.aclose()
 
     async def test_missing_empty_and_stale_labels(self):
-        model = GroundTruth()
-        self.assertIsNone(model.predict(self.frame))
+        builder = WorldBuilder()
+        self.assertIsNone(builder.build(self.frame, None).ground_truth_boxes)
         labels = FrameAnnotations(self.frame.frame_id, [])
-        result = model.predict(replace(self.frame, annotations=labels))
-        self.assertEqual(result.boxes, ())
-        self.assertFalse(WorldBuilder().build(self.frame, result).occupancy_grid.occupied.any())
-        with self.assertRaises(ValueError):
-            model.predict(replace(self.frame, annotations=FrameAnnotations("old", [])))
+        labelled = replace(self.frame, annotations=labels)
+        scene = builder.build(labelled, None)
+        self.assertEqual(scene.ground_truth_boxes, ())
+        self.assertIsNone(scene.occupancy_grid)
+        self.assertIsNone(WorldBuilder(include_annotations=False).build(labelled, None).ground_truth_boxes)
+        stale = replace(self.frame, annotations=FrameAnnotations("old", []))
+        with self.assertLogs("world_model.world.builder", level="WARNING"):
+            scene = builder.build(stale, Scene(frame_id=self.frame.frame_id))
+        self.assertIsNone(scene.ground_truth_boxes)
+        self.assertIsNotNone(scene.occupancy_grid)
 
     async def test_same_geometry_drives_both_views_without_sensor_returns_in_grid(self):
         box = Box3D.from_center([2, 2, 1], [2, 2, 2])

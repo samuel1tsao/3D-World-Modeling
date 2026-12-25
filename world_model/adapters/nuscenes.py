@@ -48,9 +48,12 @@ def scene_from_sensor_frame(
         label="Front camera",
     )
 
-    boxes = annotations.boxes() if annotations is not None else ()
-    if max_range_m is not None:
-        boxes = tuple(box for box in boxes if np.linalg.norm(box.corners_m.mean(axis=0)[:2]) <= max_range_m)
+    ground_truth = None
+    if annotations is not None and annotations.objects is not None:
+        ground_truth = annotations.boxes()
+        if max_range_m is not None:
+            ground_truth = tuple(box for box in ground_truth
+                                 if np.linalg.norm(box.corners_m.mean(axis=0)[:2]) <= max_range_m)
 
     lidar = PointCloud(frame.lidar_points_xyz_m, label="LiDAR returns", sensor="lidar")
     radar = PointCloud(frame.radar_points_xyz_m, label="Radar detections", sensor="radar")
@@ -62,7 +65,7 @@ def scene_from_sensor_frame(
 
     return Scene(
         frame_id=frame.frame_id,
-        boxes=boxes,
+        ground_truth_boxes=ground_truth,
         points=(lidar, radar),
         cameras=(camera,),
         title=title or frame.frame_id,

@@ -1,5 +1,6 @@
 """Generate synthetic camera, radar and LiDAR readings."""
 import asyncio
+import itertools
 from collections.abc import AsyncIterator
 
 import numpy as np
@@ -7,10 +8,10 @@ import numpy as np
 from .sensor_reading import SensorReading
 
 
-async def mock_sensor_readings(count: int = 5) -> AsyncIterator[SensorReading]:
-    """Yield small synthetic captures with mounting offsets in meters."""
+async def mock_sensor_readings(count: int | None = 5) -> AsyncIterator[SensorReading]:
+    """Yield synthetic readings at 2 Hz, continuously when count is None."""
     offsets = {"camera": (1.5, 0, 1.8), "radar": (2, 0, .6), "lidar": (0, 0, 2.1)}
-    for i in range(count):
+    for i in itertools.count() if count is None else range(count):
         for channel, offset in offsets.items():
             # Mock captures have a common clock and small per-sensor offsets.
             transform = np.eye(4)

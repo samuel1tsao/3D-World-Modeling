@@ -232,12 +232,34 @@ Labels are enabled by default except with `--model none`.
 | --- | --- |
 | ground_truth (default) | Shorthand for `--model none --annotations`. Shows dataset boxes without running inference. |
 | none | Skips inference and shows sensors alone by default. |
-| [yolo_depth](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
+| [yolo_lidar](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
+| [yolo_depth_baseline](world_model/models/yolo_depth.py) | Camera only. Pretrained YOLO11n (COCO) detects objects and pretrained metric Depth Anything V2 gives their distance. Each detection becomes a box of its class's average size, facing forward. |
+| [yolo_depth](world_model/models/yolo_depth.py) | Same as `yolo_depth_baseline`, with YOLO11n and Depth Anything fine-tuned on nuScenes. Also detects trailers, construction vehicles, barriers and traffic cones. |
 | [bevformer](world_model/models/bevformer.py) | Returns rig-frame boxes. Configure `BEVFORMER_BACKEND` in `__main__.py` with a calibrated predictor before CLI selection. |
 
-YOLO needs `data/weights/yolo11n.pt`. Depth Anything remains available in the
-[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). The viewer uses
+YOLO needs `data/weights/yolo11n.pt`. Git ignores it, so download it once from the
+repository root. Ultralytics creates the folder and saves the file there.
+
+```sh
+python -c "from ultralytics import YOLO; YOLO('data/weights/yolo11n.pt')"
+```
+
+Depth Anything remains available in the
+[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). `yolo_lidar` uses
 LiDAR for metric depth and loads only the detector.
+
+`yolo_depth_baseline` downloads `depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf` from
+Hugging Face on first use. `yolo_depth` needs two fine-tuned files that git ignores. Download
+them from the [yolo-depth-nuscenes-v1 release](https://github.com/samuel1tsao/3D-World-Modeling/releases/tag/yolo-depth-nuscenes-v1)
+and unzip into `data/weights/`, so it holds:
+
+| File | Contents |
+| --- | --- |
+| `data/weights/yolo11n_nuscenes.pt` | YOLO11n fine-tuned on nuScenes camera images (10 nuScenes classes) |
+| `data/weights/depth_anything_v2_metric_outdoor_small_nuscenes/` | Depth Anything V2 folder fine-tuned with LiDAR depth (`config.json`, weights, image-processor settings) |
+
+Compare models on a nuScenes validation scene (`scene-0103` or `scene-0916`). The fine-tuned
+models trained on the other Mini scenes, including the default `scene-0061`.
 
 The right panel shows forward up, cyan radar returns and the white ego vehicle.
 Coral cells are occupied and dark cells are unknown. Radar remains a separate overlay.

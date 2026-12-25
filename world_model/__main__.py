@@ -46,10 +46,13 @@ DEFAULT_VERSION = "v1.0-mini"
 DEFAULT_SCENE = "scene-0061"  # Scene name or token
 
 # Model inference and world building
-DEFAULT_MODEL = "ground_truth"  # "ground_truth", "yolo_depth", "yolo_depth_baseline", "bevformer" or "none"
+DEFAULT_MODEL = "ground_truth"  # "ground_truth", "yolo_depth", "yolo_depth_baseline", "yolo_depth_nuscenes", "bevformer" or "none"
 DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
 BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
 WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
+# Fine-tuned on nuScenes outside this repo, then copied in: a YOLO file and a Hugging Face model folder.
+NUSCENES_YOLO_WEIGHTS = WEIGHTS_ROOT / "yolo11n_nuscenes.pt"
+NUSCENES_DEPTH_WEIGHTS = WEIGHTS_ROOT / "depth_anything_v2_metric_outdoor_small_nuscenes"
 
 # Viewer
 DEFAULT_START_FRAME = 0  # Zero-based keyframe index
@@ -105,7 +108,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
     inference = parser.add_mutually_exclusive_group()
     inference.add_argument("--model",
-                           choices=("ground_truth", "yolo_depth", "yolo_depth_baseline", "bevformer", "none"),
+                           choices=("ground_truth", "yolo_depth", "yolo_depth_baseline", "yolo_depth_nuscenes",
+                                    "bevformer", "none"),
                            help="Inference for world building (default: %(default)s)")
     inference.add_argument("--annotations", dest="model", action="store_const", const="ground_truth")
     inference.add_argument("--no-annotations", dest="model", action="store_const", const="none")
@@ -145,6 +149,13 @@ def select_inference_model(name: str) -> ModelInference | None:
         # Camera only: pretrained YOLO for objects and pretrained metric Depth Anything for distance.
         from world_model.models.yolo_depth import load_yolo_metric_depth
         return load_yolo_metric_depth(WEIGHTS_ROOT / "yolo11n.pt")
+    if name == "yolo_depth_nuscenes":
+        # Camera only, same as the baseline, with both models fine-tuned on nuScenes.
+        from world_model.models.yolo_depth import load_yolo_metric_depth
+        if not NUSCENES_DEPTH_WEIGHTS.is_dir():
+            # Checked here because a missing folder would otherwise be looked up on the Hugging Face Hub.
+            raise SystemExit(f"Missing fine-tuned depth weights: {NUSCENES_DEPTH_WEIGHTS}")
+        return load_yolo_metric_depth(NUSCENES_YOLO_WEIGHTS, NUSCENES_DEPTH_WEIGHTS)
     if name == "bevformer":
         if BEVFORMER_BACKEND is None:
             raise SystemExit("Set BEVFORMER_BACKEND to a calibrated rig-box predictor in __main__.py.")

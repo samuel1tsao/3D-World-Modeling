@@ -21,6 +21,11 @@ TYPICAL_SIZE_XYZ_M = {
     "motorcycle": (1.95, 0.68, 1.47),
     "bicycle": (1.82, 0.64, 1.39),
     "person": (0.73, 0.68, 1.76),
+    # Classes only the nuScenes-trained detector predicts. COCO-trained YOLO never outputs them.
+    "trailer": (10.14, 2.28, 3.71),
+    "construction_vehicle": (5.57, 2.58, 2.38),
+    "barrier": (0.61, 2.32, 1.06),
+    "traffic_cone": (0.45, 0.47, 0.78),
 }
 
 

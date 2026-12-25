@@ -193,6 +193,8 @@ python -m world_model --viewer --model yolo_depth
 | [ground_truth](world_model/models/ground_truth.py) (default) | Returns annotated 3D boxes without loading weights. A labelled empty frame has an all-unknown grid. Missing annotations leave the grid unavailable. |
 | none | Bypasses inference and shows sensor data. The older flags `--annotations` and `--no-annotations` select ground truth and none respectively. |
 | [yolo_depth](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
+| [yolo_depth_baseline](world_model/models/yolo_depth.py) | Camera only. Pretrained YOLO11n (COCO) detects objects and pretrained metric Depth Anything V2 gives their distance. Each detection becomes a box of its class's average size, facing forward. |
+| [yolo_depth_nuscenes](world_model/models/yolo_depth.py) | Same as `yolo_depth_baseline`, with YOLO11n and Depth Anything fine-tuned on nuScenes. Also detects trailers, construction vehicles, barriers and traffic cones. |
 | [bevformer](world_model/models/bevformer.py) | Returns rig-frame boxes. Configure `BEVFORMER_BACKEND` in `__main__.py` with a calibrated predictor before CLI selection. |
 
 YOLO needs `data/weights/yolo11n.pt`. Git ignores it, so download it once from the
@@ -205,6 +207,18 @@ python -c "from ultralytics import YOLO; YOLO('data/weights/yolo11n.pt')"
 Depth Anything remains available in the
 [image baseline notebook](notebooks/sensor_frame_exploration.ipynb). `yolo_depth` uses
 LiDAR for metric depth and loads only the detector.
+
+`yolo_depth_baseline` downloads `depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf` from
+Hugging Face on first use. `yolo_depth_nuscenes` needs two fine-tuned files that git ignores. Get
+them from whoever trained them and place them as shown:
+
+| File | Contents |
+| --- | --- |
+| `data/weights/yolo11n_nuscenes.pt` | YOLO11n fine-tuned on nuScenes camera images (10 nuScenes classes) |
+| `data/weights/depth_anything_v2_metric_outdoor_small_nuscenes/` | Depth Anything V2 folder fine-tuned with LiDAR depth (`config.json`, weights, image-processor settings) |
+
+Compare models on a nuScenes validation scene (`scene-0103` or `scene-0916`). The fine-tuned
+models trained on the other Mini scenes, including the default `scene-0061`.
 
 The right panel shows forward up, cyan radar returns and the white ego vehicle.
 Coral cells are occupied and dark cells are unknown. Radar remains a separate overlay.

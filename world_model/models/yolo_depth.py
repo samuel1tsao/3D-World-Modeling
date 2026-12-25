@@ -148,7 +148,7 @@ def load_metric_depth_estimator(depth_model: str | Path) -> Callable[[np.ndarray
     return estimate_depth
 
 
-def load_yolo_depth(weights: Path) -> YoloLidar:
+def load_yolo_lidar(weights: Path) -> YoloLidar:
     """Only the 2D detections are needed. LiDAR supplies metric depth."""
     return YoloLidar(load_yolo_detector(weights / "yolo11n.pt"))
 

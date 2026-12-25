@@ -53,7 +53,7 @@ DEFAULT_VERSION = "v1.0-mini"
 DEFAULT_SCENE = "scene-0061"  # Scene name or token
 
 # Model inference and world building
-DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth_baseline", "yolo_depth_nuscenes", "yolo_depth", "bevformer"
+DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth", "yolo_depth_baseline", "yolo_lidar", "bevformer"
 DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
 BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
 WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
@@ -114,8 +114,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
     parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
-    inference = parser.add_mutually_exclusive_group()
-    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "yolo_depth_baseline", "yolo_depth_nuscenes", "bevformer", "none"),
+    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "yolo_depth_baseline", "yolo_lidar", "bevformer", "none"),
                         default=DEFAULT_MODEL, help="Model or annotation-only preset (default: %(default)s)")
     parser.add_argument("--annotations", action=argparse.BooleanOptionalAction,
                         help="Show dataset labels independently of inference (default: on except for --model none)")
@@ -157,14 +156,14 @@ def select_inference_model(name: str) -> ModelInference | None:
     """Select the inference implementation and load any required weights once."""
     if name == "none":
         return None
-    if name == "yolo_depth":
-        from world_model.models.yolo_depth import load_yolo_depth
-        return load_yolo_depth(WEIGHTS_ROOT)
+    if name == "yolo_lidar":
+        from world_model.models.yolo_depth import load_yolo_lidar
+        return load_yolo_lidar(WEIGHTS_ROOT)
     if name == "yolo_depth_baseline":
         # Camera only: pretrained YOLO for objects and pretrained metric Depth Anything for distance.
         from world_model.models.yolo_depth import load_yolo_metric_depth
         return load_yolo_metric_depth(WEIGHTS_ROOT / "yolo11n.pt")
-    if name == "yolo_depth_nuscenes":
+    if name == "yolo_depth":
         # Camera only, same as the baseline, with both models fine-tuned on nuScenes.
         from world_model.models.yolo_depth import load_yolo_metric_depth
         if not NUSCENES_DEPTH_WEIGHTS.is_dir():

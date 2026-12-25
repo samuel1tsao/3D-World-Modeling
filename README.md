@@ -232,9 +232,9 @@ Labels are enabled by default except with `--model none`.
 | --- | --- |
 | ground_truth (default) | Shorthand for `--model none --annotations`. Shows dataset boxes without running inference. |
 | none | Skips inference and shows sensors alone by default. |
-| [yolo_depth](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
+| [yolo_lidar](world_model/models/yolo_depth.py) | YOLO11n detects objects. The model returns LiDAR points projected into the central half of each detection. This sparse estimate can include background points. |
 | [yolo_depth_baseline](world_model/models/yolo_depth.py) | Camera only. Pretrained YOLO11n (COCO) detects objects and pretrained metric Depth Anything V2 gives their distance. Each detection becomes a box of its class's average size, facing forward. |
-| [yolo_depth_nuscenes](world_model/models/yolo_depth.py) | Same as `yolo_depth_baseline`, with YOLO11n and Depth Anything fine-tuned on nuScenes. Also detects trailers, construction vehicles, barriers and traffic cones. |
+| [yolo_depth](world_model/models/yolo_depth.py) | Same as `yolo_depth_baseline`, with YOLO11n and Depth Anything fine-tuned on nuScenes. Also detects trailers, construction vehicles, barriers and traffic cones. |
 | [bevformer](world_model/models/bevformer.py) | Returns rig-frame boxes. Configure `BEVFORMER_BACKEND` in `__main__.py` with a calibrated predictor before CLI selection. |
 
 YOLO needs `data/weights/yolo11n.pt`. Git ignores it, so download it once from the
@@ -245,12 +245,13 @@ python -c "from ultralytics import YOLO; YOLO('data/weights/yolo11n.pt')"
 ```
 
 Depth Anything remains available in the
-[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). `yolo_depth` uses
+[image baseline notebook](notebooks/sensor_frame_exploration.ipynb). `yolo_lidar` uses
 LiDAR for metric depth and loads only the detector.
 
 `yolo_depth_baseline` downloads `depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf` from
-Hugging Face on first use. `yolo_depth_nuscenes` needs two fine-tuned files that git ignores. Get
-them from whoever trained them and place them as shown:
+Hugging Face on first use. `yolo_depth` needs two fine-tuned files that git ignores. Download
+them from the [yolo-depth-nuscenes-v1 release](https://github.com/samuel1tsao/3D-World-Modeling/releases/tag/yolo-depth-nuscenes-v1)
+and unzip into `data/weights/`, so it holds:
 
 | File | Contents |
 | --- | --- |

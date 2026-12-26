@@ -21,7 +21,7 @@ from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.consumer import ModelConsumer
 from world_model.recording.recorder import NuScenesRecorder, RECORDING_VERSION
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
-from world_model.sensors.mock_source import mock_sensor_readings
+from tests.sensor_fixtures import mock_camera_readings
 from world_model.world.builder import WorldBuilder
 
 
@@ -213,7 +213,7 @@ class WebViewerReplayTests(unittest.TestCase):
                     thread.join()
 
             with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer, \
-                    patch.object(app, "read_live_sensor_readings", lambda: mock_sensor_readings(1)):
+                    patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
                 app.main(["--replay", "--recordings-root", str(root), "--web", "--web-port", "0", "--model", "none",
                           "--frame", "1", "--fps", "8", "--max-range", "30", "--lidar-stride", "3"])
                 writer.assert_not_called()

@@ -115,7 +115,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             source = parse_qs(request.query).get("source", [mode])[0]
             if not self.local_action_allowed():
                 self.json_response(403, {"error": "Live capture controls require the local viewer"})
-            elif change is None or source not in ("live", "mock"):
+            elif change is None or source != "live":
                 self.json_response(404, {"error": "Live source is unavailable"})
             else:
                 change(source)
@@ -161,10 +161,10 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             query = parse_qs(request.query)
             name = query.get("recording", [None])[0]
             selected_mode = query.get("source", ["replay" if name else mode])[0]
-            if selected_mode not in ("nuscenes", "replay", "live", "mock"):
+            if selected_mode not in ("nuscenes", "replay", "live"):
                 self.json_response(400, {"error": "Unknown source"})
                 return
-            live = selected_mode in ("live", "mock")
+            live = selected_mode == "live"
             if request.path == "/":
                 page = Path(__file__).with_name("web_viewer.html").read_bytes()
                 self.respond(200, page, "text/html; charset=utf-8")

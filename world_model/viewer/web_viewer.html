@@ -223,9 +223,6 @@ function showSource(data) {
   info = data;
   watchServer(data.reload_id);
   const source = element("source");
-  if (data.source === "mock" && !source.querySelector('[value="mock"]')) {
-    source.add(new Option("Mock sensors", "mock"));
-  }
   source.value = data.source;
   const replay = data.source === "replay";
   element("recording-picker").hidden = !replay;
@@ -245,7 +242,7 @@ function showSource(data) {
   element("views").hidden = true;
   element("controls").hidden = data.live || !data.count;
   if (data.live) {
-    element("title").textContent = data.source === "mock" ? "Live preview · Mock sensors" : "Live sensors";
+    element("title").textContent = "Live sensors";
     element("scene").textContent = "Connecting to sensors…";
     pollLatest(session);
   } else {

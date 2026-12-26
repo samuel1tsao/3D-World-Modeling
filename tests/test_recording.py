@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+from tests.sensor_fixtures import mock_camera_readings
+
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model import __main__ as app
 from world_model.__main__ import run_capture
@@ -22,13 +24,14 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
 class RecordingFolderTests(unittest.TestCase):
-    def test_mock_capture_does_not_create_a_recording(self):
+    def test_live_capture_does_not_create_a_recording(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
-            app.main(["--capture", "mock", "--count", "1", "--model", "none"])
+            with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
+                app.main(["--capture", "live", "--count", "1", "--model", "none"])
             self.assertEqual(list(Path(folder).iterdir()), [])
-            output = Path(folder) / "mock"
+            output = Path(folder) / "live"
             with self.assertRaises(SystemExit):
-                app.main(["--capture", "mock", "--record-to", str(output), "--model", "none"])
+                app.main(["--capture", "live", "--record-to", str(output), "--model", "none"])
             self.assertFalse(output.exists())
 
     def test_same_second_captures_and_unfinished_runs(self):

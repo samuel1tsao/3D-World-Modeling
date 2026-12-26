@@ -10,7 +10,7 @@ flowchart TB
     C[run_capture] -. creates and starts ModelConsumer .-> M
     C -. starts background tasks .-> P & R
     D[nuScenes with optional annotations] --> P[publish_sensor_frames]
-    A[Assembled mock or live frames] --> P
+    A[Assembled live frames] --> P
     P -->|SensorFrame| B[FrameBus]
     B -->|Optional ordered queue| R[Recorder consumer]
     R --> L[Frame log and optional export]
@@ -67,14 +67,17 @@ queue delay, transfer and browser rendering are outside the processing measureme
 | Mode | What advances the source | Display |
 | --- | --- | --- |
 | Explore nuScenes | Space to play or pause, arrows to step, slider to seek | Matplotlib or web viewer |
-| Capture mock or nuScenes | Source yields frames automatically | Terminal |
-| Web preview | Mock or live sensors push readings | Latest complete frame. [Hardware adapter](world_model/sensors/live_source.py) pending. |
+| Capture live or nuScenes | Source yields frames automatically | Terminal |
+| Web preview | Live sensors push readings | Latest complete frame |
 
 ## Live web preview
 
 ```mermaid
 flowchart LR
-    Main[main] -. background thread .-> A[Frame assembler]
+    Main[main] -. background capture .-> D[live_sensor_frames]
+    D -. USB worker .-> H[CyberTrack H5]
+    H -->|Images| D
+    D -->|Active channels and readings| A[Frame assembler]
     Main -. calling thread .-> W[WebViewer]
     A -->|SensorFrame| B[FrameBus]
     B -->|Latest pending frame| M[ModelConsumer with WorldBuilder]
@@ -83,15 +86,12 @@ flowchart LR
     W -->|HTTP response| Browser
 ```
 
-After setup, test the browser without hardware using
-`python -m world_model --capture mock --web --model none`. Open the printed
-localhost URL. The mock source sends a black camera image and fixed points
-twice per second. Watch the update counter and sensor timestamps advance.
-The default terminal mock capture still generates one frame.
-
-For physical sensors, implement [read_live_sensor_readings](world_model/sensors/live_source.py)
-and use `python -m world_model --capture live --web --model none`.
-An unconfigured adapter reports an error. There is no fallback to mock data.
+On Thor, run `python -m world_model --capture live --model none --count 3` for a
+terminal check or `python -m world_model --capture live --web --model none` for preview.
+At startup [live_sensor_frames](world_model/sensors/live_source.py) finds the Adesso
+CyberTrack H5 under `/dev/v4l/by-id` and checks that it delivers an image. Capture
+uses that first image and the same open camera. Intrinsics are estimated for display.
+If the camera is missing or busy, correct the problem and restart live capture.
 
 Preview starts no recorder. It replaces the oldest pending frame if processing
 falls behind. Browser polling defaults to 2 Hz (`--fps`) and skips encoding
@@ -101,12 +101,11 @@ keep the last preview available. Ctrl+C stops the server and capture worker.
 ## Quick start
 
 From the repository root, use Python 3.11 and install dependencies with
-`python -m pip install -r requirements.txt`. Mock capture and the synthetic viewer
-work immediately. For real sensor data, [set up nuScenes Mini](#set-up-nuscenes-mini).
+`python -m pip install -r requirements.txt`. The synthetic viewer runs without sensor hardware. For dataset playback, [set up nuScenes Mini](#set-up-nuscenes-mini).
 
 | Try it | Command |
 | --- | --- |
-| Trace one frame through recording and world update | `python -m world_model --capture mock` |
+| Trace one webcam frame through the live pipeline on Thor | `python -m world_model --capture live --model none --count 1` |
 | Open a synthetic 3D scene without a dataset | `python -m world_model --synthetic` |
 | Explore nuScenes mini from `data/nuscenes` | `python -m world_model --viewer --scene scene-0061` |
 
@@ -158,10 +157,9 @@ You can also edit the run defaults at the top of the file.
 With `DEFAULT_MODE = "nuscenes"` and `DEFAULT_RECORD_TO = None`, each Run saves a new
 timestamped folder and prints its path in the terminal. Use `python -m world_model --replay`
 to view the latest completed run without changing your defaults.
-Set `DEFAULT_MODE` to `"viewer"`, `"replay"`, `"synthetic"`, `"list-scenes"`, `"mock"` or `"nuscenes"`.
-The `"live"` adapter is still pending.
+Set `DEFAULT_MODE` to `"viewer"`, `"replay"`, `"synthetic"`, `"list-scenes"`, `"live"` or `"nuscenes"`.
 
-For example, set `DEFAULT_MODE = "mock"` and `DEFAULT_COUNT = 3` to capture three mock frames.
+For example, set `DEFAULT_MODE = "live"` and `DEFAULT_COUNT = 3` to capture three live frames on Thor.
 Run `python -m world_model --viewer --frame 12` to open the viewer at frame 12
 for one run. The viewer ignores `DEFAULT_COUNT` and `DEFAULT_RECORD_TO`.
 
@@ -169,12 +167,12 @@ for one run. The viewer ignores `DEFAULT_COUNT` and `DEFAULT_RECORD_TO`.
 
 ```mermaid
 flowchart LR
-    S[Mock or live source] -->|SensorReading| A[assemble_sensor_frames]
+    S[Live sensor source] -->|SensorReading| A[assemble_sensor_frames]
     A -->|Each reading| B[FrameAssembler]
     B -->|Synchronous check and copy| V[SensorReading.validated_snapshot]
     V -->|Valid snapshot| M[Match time and calibration]
     V -->|Invalid| R[Report and skip]
-    M -->|Complete set| F[Yield SensorFrame]
+    M -->|All active sensors match| F[Yield SensorFrame]
     A -. starts background task .-> E[Expire unmatched readings]
 ```
 
@@ -184,10 +182,19 @@ the channel timestamp or replacing a pending reading. A rejected reading can be
 retried at the same timestamp. A background task checks every 100 ms for readings
 waiting at least one second and stops when the stream closes.
 
-For example, the [mock source](world_model/sensors/mock_source.py) yields camera,
-radar and LiDAR readings at 0, 3 and 8 ms. They share a calibration version and
+For example, suppose camera, radar and LiDAR are active and send readings
+at 0, 3 and 8 ms. They share a calibration version and
 fit within the default 50 ms window, so the third reading completes the frame.
 [nuScenes](world_model/sensors/nuscenes_source.py) already provides complete samples.
+
+Live capture waits for the H5 to deliver its first image. That makes the camera
+the only active sensor today. Each image, including the first, completes a frame
+with empty LiDAR and radar arrays. Stopping capture closes the stream and releases
+the webcam after any pending read. Automated tests supply [simulated readings](tests/sensor_fixtures.py).
+
+The assembler keeps one latest reading per active sensor. With `{"camera", "lidar"}`, a second image
+replaces the first while waiting for LiDAR. Radar is ignored. Each published
+frame consumes its readings, so the next frame needs fresh ones.
 
 ### Shared geometry
 
@@ -245,7 +252,7 @@ The per-frame grid covers 50 m in each direction at 0.25 m resolution by default
 Set `DEFAULT_BUILDER = WorldBuilder(grid_range_m=50, cell_size_m=0.25)` to adjust it.
 The viewer crops the display to `--max-range` (45 m by default).
 
-Multi-camera checkpoints require additional calibrated views. Try the interface without weights below.
+Multi-camera checkpoints require additional calibrated views. On Thor, try the interface without weights using one webcam frame.
 
 ```python
 from world_model.__main__ import main
@@ -256,7 +263,7 @@ def inspect_frame(frame):
     print(frame.frame_id, camera_pose_in_rig(frame).position_m)
     return []  # No predicted boxes in this example.
 
-main(["--capture", "mock"], model=BEVFormer(inspect_frame))
+main(["--capture", "live", "--count", "1"], model=BEVFormer(inspect_frame))
 ```
 
 [ModelInference.predict](world_model/models/interface.py) returns a Scene with the input
@@ -458,4 +465,4 @@ calibration, poses and map data. It rebuilds sample links and excludes intermedi
 Recordings contain raw sensor inputs and omit ground-truth annotations. Replay supports
 sensor visualization and models that use those inputs.
 The validation log records sample checks, timestamp checks and write failures when writable.
-Only successful exports publish the version folder. Mock and live disk encoding remain pending.
+Only successful exports publish the version folder. Live capture does not write recordings yet.

@@ -13,7 +13,7 @@ from world_model import PointCloud, Scene
 from world_model.__main__ import main
 from world_model.models import BEVFormer
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.mock_source import mock_sensor_readings
+from tests.sensor_fixtures import mock_sensor_readings
 from world_model.viewer import SceneViewer, ViewerPlayback
 from world_model.world.occupancy import rasterize
 

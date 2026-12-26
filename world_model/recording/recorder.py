@@ -81,7 +81,7 @@ class NuScenesRecorder:
             return
         if source_dataset is None:
             raise NotImplementedError(
-                "Writing mock or live frames to nuScenes requires a sensor file and pose encoder."
+                "Writing live frames to nuScenes requires a sensor file and pose encoder."
             )
         self.scene = resolve_scene(source_dataset, source_scene)
         if self.output is None:

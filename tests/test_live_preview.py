@@ -8,14 +8,15 @@ import unittest
 from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from world_model import Box3D, Scene, __main__ as app
-from world_model.sensors.mock_source import mock_sensor_readings
+from tests.sensor_fixtures import mock_camera_readings
 
 
 class LivePreviewTests(unittest.TestCase):
-    def run_preview(self, source, check, *options, model=None):
+    def run_preview(self, check, *options, model=None):
         serve = HTTPServer.serve_forever
 
         def interact(server):
@@ -28,7 +29,7 @@ class LivePreviewTests(unittest.TestCase):
                     return json.load(response)
 
             try:
-                self.assertEqual(get("viewer")["scene"], source)
+                self.assertEqual(get("viewer")["scene"], "live")
                 get("live", method="POST")
                 check(get)
             finally:
@@ -37,7 +38,7 @@ class LivePreviewTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root, patch.object(app, "RECORDING_ROOT", Path(root)), \
              patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "NuScenesRecorder") as recorder:
-            args = ["--capture", source, "--web", "--web-port", "0", *options]
+            args = ["--capture", "live", "--web", "--web-port", "0", *options]
             if model is None:
                 args.extend(["--model", "none"])
             app.main(args, model=model)
@@ -53,19 +54,32 @@ class LivePreviewTests(unittest.TestCase):
             time.sleep(.02)
         self.fail("Preview did not reach the expected state")
 
-    def test_mock_advances_then_keeps_last_frame(self):
+    def test_live_advances_then_keeps_last_frame(self):
         def check(get):
             self.assertTrue(get("viewer")["live"])
             last = self.wait_for(get, lambda result: result["ended"])
             self.assertIsNone(last["error"])
             self.assertEqual(last["sequence"], 2)
-            self.assertEqual(last["timestamps"], {"camera": 500000, "radar": 503000, "lidar": 508000})
-            self.assertEqual(last["lidar"], [[1, 0]])
-            self.assertEqual(last["radar"], [[3, 0]])
+            self.assertEqual(last["timestamps"], {"camera": 500000})
+            self.assertEqual(last["lidar"], [])
+            self.assertEqual(last["radar"], [])
             self.assertTrue(last["image"])
             self.assertNotIn("image", get("latest?since=2"))
 
-        self.run_preview("mock", check, "--count", "2")
+        with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(2)):
+            self.run_preview(check, "--count", "2")
+
+    def test_removed_mock_source_is_rejected(self):
+        def check(get):
+            with self.assertRaises(HTTPError) as response:
+                get("viewer?source=mock")
+            self.assertEqual(response.exception.code, 400)
+            with self.assertRaises(HTTPError) as response:
+                get("live?source=mock", method="POST")
+            self.assertEqual(response.exception.code, 404)
+
+        with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
+            self.run_preview(check)
 
     def test_live_world_output_matches_camera_frame(self):
         class TestModel:
@@ -84,7 +98,8 @@ class LivePreviewTests(unittest.TestCase):
             self.assertGreaterEqual(result["processing_ms"], 0)
             self.assertGreaterEqual(result["age"], 0)
 
-        self.run_preview("mock", check, "--count", "1", model=model)
+        with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
+            self.run_preview(check, "--count", "1", model=model)
 
     def test_idle_live_adapter_is_cancelled_on_shutdown(self):
         closed = threading.Event()
@@ -102,8 +117,8 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(result["sequence"], 0)
             self.assertNotIn("image", result)
 
-        with patch.object(app, "read_live_sensor_readings", idle):
-            self.run_preview("live", check)
+        with patch("world_model.sensors.live_source.read_camera", idle):
+            self.run_preview(check)
         self.assertTrue(closed.wait(1))
 
     def test_leaving_live_closes_adapter_and_returning_reopens_it(self):
@@ -114,7 +129,7 @@ class LivePreviewTests(unittest.TestCase):
             session = len(opened) + 1
             opened.append(session)
             try:
-                async for reading in mock_sensor_readings(1):
+                async for reading in mock_camera_readings():
                     yield reading
                 await asyncio.Event().wait()
             finally:
@@ -134,13 +149,13 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(second["sequence"], 1)
             self.assertEqual(opened, [1, 2])
 
-        with patch.object(app, "read_live_sensor_readings", live_readings):
-            self.run_preview("live", check)
+        with patch("world_model.sensors.live_source.read_camera", live_readings):
+            self.run_preview(check)
         self.assertEqual(closed, [1, 2])
 
     def test_device_failure_is_visible_after_last_complete_frame(self):
         async def disconnected():
-            async for reading in mock_sensor_readings(1):
+            async for reading in mock_camera_readings():
                 yield reading
             raise OSError("device disconnected")
 
@@ -149,9 +164,9 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(last["sequence"], 1)
             self.assertEqual(last["error"], "device disconnected")
 
-        with patch.object(app, "read_live_sensor_readings", disconnected):
-            self.run_preview("live", check)
+        with patch("world_model.sensors.live_source.read_camera", disconnected):
+            self.run_preview(check)
 
     def test_preview_rejects_recording(self):
         with self.assertRaisesRegex(SystemExit, "cannot write recordings"):
-            app.main(["--capture", "mock", "--web", "--model", "none", "--record-to", "unused"])
+            app.main(["--capture", "live", "--web", "--model", "none", "--record-to", "unused"])

@@ -7,8 +7,8 @@ import asyncio
 import logging
 import sys
 import threading
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable
-from contextlib import ExitStack, aclosing, contextmanager
+from collections.abc import AsyncIterable, Callable, Iterable
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,9 +30,7 @@ from world_model.recording.frame_log import log_sensor_frame
 from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, completed_recordings, latest_recording
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
-from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.live_source import read_live_sensor_readings
-from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.sensors.live_source import live_sensor_frames
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from world_model.viewer import ViewerPlayback
 from world_model.viewer.web_viewer import WebViewer
@@ -45,7 +43,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Run defaults. Command-line options override these for one run.
 DEFAULT_MODE = "viewer"  # "viewer" opens nuScenes. "nuscenes" records. "replay" opens a saved run.
-CAPTURE_SOURCES = ("mock", "nuscenes", "live")  # Live hardware adapter pending.
+CAPTURE_SOURCES = ("nuscenes", "live")
 
 # nuScenes input
 DEFAULT_DATA_ROOT = PROJECT_ROOT / "data" / "nuscenes"
@@ -65,7 +63,7 @@ DEFAULT_LIDAR_STRIDE = 4  # Keep every Nth point
 DEFAULT_FPS = 2.0
 
 # Capture
-DEFAULT_COUNT: int | None = None  # None means one mock frame or the whole nuScenes scene.
+DEFAULT_COUNT: int | None = None  # None captures continuously in live mode or reads the whole nuScenes scene.
 RECORDING_ROOT = PROJECT_ROOT / "recorder"
 DEFAULT_RECORD_TO: Path | None = None  # None creates a timestamped folder for nuScenes.
 DEFAULT_REPLAY_FROM = RECORDING_ROOT  # Latest completed recording, or append / "YYYY_MM_DD_HHMMSS" to pin one.
@@ -120,7 +118,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
                         help="Keep every Nth LiDAR point (default: %(default)s)")
     parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Playback frames per second (default: %(default)s)")
-    parser.add_argument("--web", action="store_true", help="Serve replay or live/mock preview in a browser")
+    parser.add_argument("--web", action="store_true", help="Serve replay or live preview in a browser")
     parser.add_argument("--web-port", type=int, default=8765, help="Local browser port (default: %(default)s)")
     parser.add_argument("--recordings-root", type=Path, default=None, help="Folder containing completed recordings")
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
@@ -205,8 +203,8 @@ async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder
 
     if args.mode != "nuscenes":
         if args.record_to is not None:
-            raise SystemExit("Live and mock capture cannot write recordings")
-        await run_capture(sensor_frames(args), log_sensor_frame, handle_scene, model=model, builder=builder)
+            raise SystemExit("Live capture cannot write recordings")
+        await run_capture(live_sensor_frames(args.count), log_sensor_frame, handle_scene, model=model, builder=builder)
         return
 
     dataset = load_nuscenes_dataset(args.data_root, version=args.version)
@@ -221,25 +219,6 @@ async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder
         print("Recorded", len(recorder.samples), "frames in", recorder.output)
         print(f'Replay with python -m world_model --replay "{recorder.output}"')
     print("Skipped world updates", skipped)
-
-
-async def sensor_frames(args: argparse.Namespace) -> AsyncIterator[SensorFrame]:
-    """Assemble device readings. Only terminal mock capture defaults to a single frame."""
-    readings = mock_sensor_readings(None) if args.mode == "mock" else read_live_sensor_readings()
-    remaining = args.count
-    if remaining is None and args.mode == "mock" and not args.web:
-        remaining = 1
-    try:
-        async with aclosing(assemble_sensor_frames(readings)) as assembled:
-            async for frame in assembled:
-                yield frame
-                if remaining is not None:
-                    remaining -= 1
-                    if remaining == 0:
-                        break
-    finally:
-        if hasattr(readings, "aclose"):
-            await readings.aclose()
 
 
 @contextmanager
@@ -298,27 +277,24 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
         return load_nuscenes_dataset(args.data_root, version=args.version)
 
     with ExitStack() as live_worker:
-        active_feed: tuple[str, WebPreview] | None = None
+        active_feed: WebPreview | None = None
 
-        def live_feed(source: str) -> WebPreview | None:
-            return active_feed[1] if active_feed and active_feed[0] == source else None
+        def live_feed(_source: str) -> WebPreview | None:
+            return active_feed
 
-        def stop_live_feed(source: str) -> None:
+        def stop_live_feed(_source: str) -> None:
             nonlocal active_feed
-            if live_feed(source) is not None:
+            if active_feed is not None:
                 live_worker.close()
                 active_feed = None
 
-        def start_live_feed(source: str) -> None:
+        def start_live_feed(_source: str) -> None:
             nonlocal active_feed
-            if live_feed(source) is not None:
-                return
             if active_feed is not None:
-                stop_live_feed(active_feed[0])
-            live_args = argparse.Namespace(**{**vars(args), "mode": source})
+                return
             feed = WebPreview()
-            live_worker.enter_context(capture_worker(feed, sensor_frames(live_args), builder, model))
-            active_feed = (source, feed)
+            live_worker.enter_context(capture_worker(feed, live_sensor_frames(args.count), builder, model))
+            active_feed = feed
 
         viewer = WebViewer(initial, nuscenes_scene, start_frame=args.frame, port=args.web_port,
                            max_range_m=builder.max_range_m, fps=args.fps, recordings_root=args.recordings_root,
@@ -331,8 +307,8 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
 def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if args.web and args.mode not in ("replay", "live", "mock", "viewer"):
-        raise SystemExit("--web requires --viewer, --replay or --capture live/mock")
+    if args.web and args.mode not in ("replay", "live", "viewer"):
+        raise SystemExit("--web requires --viewer, --replay or --capture live")
     if args.web and not 0 <= args.web_port <= 65535:
         raise SystemExit("--web-port must be between 0 and 65535")
     if args.count is not None and args.count < 1:
@@ -352,7 +328,7 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
     if args.mode in CAPTURE_SOURCES and not args.web:
         try:
             asyncio.run(run_capture_command(args, builder=builder, model=model))
-        except NotImplementedError as exc:
+        except OSError as exc:
             raise SystemExit(str(exc)) from exc
         return
     if args.mode == "synthetic":
@@ -363,7 +339,7 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
     builder = replace(builder, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
     if args.web:
         if args.record_to is not None:
-            raise SystemExit("Live and mock web preview cannot write recordings")
+            raise SystemExit("Live web preview cannot write recordings")
         run_web_viewer(args, builder, model)
         return
     dataset = open_dataset(args)

@@ -19,6 +19,11 @@ class RunOptionsTests(TestCase):
             self.assertIsNone(app.select_inference_model(defaults.model))
             self.assertTrue(defaults.annotations)
 
+    def test_mock_is_not_a_capture_mode(self):
+        with self.assertRaises(SystemExit) as error:
+            app.parse_args(["--capture", "mock"])
+        self.assertEqual(error.exception.code, 2)
+
     def test_default_launch_opens_viewer_after_one_off_capture(self):
         self.assertEqual(app.parse_args(["--capture", "nuscenes"]).mode, "nuscenes")
         self.assertEqual(app.parse_args([]).mode, "viewer")
@@ -37,16 +42,16 @@ class RunOptionsTests(TestCase):
 
     def test_capture_uses_configured_defaults_and_accepts_overrides(self):
         output = Path("exports/drive")
-        with patch.multiple(app, DEFAULT_MODE="mock", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=output):
+        with patch.multiple(app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=output):
             defaults = app.parse_args([])
             override = app.parse_args(["--capture", "nuscenes", "--count", "2", "--record-to", "other"])
 
-        self.assertEqual((defaults.mode, defaults.count, defaults.record_to), ("mock", 3, output))
+        self.assertEqual((defaults.mode, defaults.count, defaults.record_to), ("nuscenes", 3, output))
         self.assertEqual((override.mode, override.count, override.record_to), ("nuscenes", 2, Path("other")))
 
     def test_viewer_override_ignores_capture_defaults(self):
         with patch.multiple(
-            app, DEFAULT_MODE="mock", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=Path("exports/drive"),
+            app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=Path("exports/drive"),
             DEFAULT_MODEL="none", DEFAULT_START_FRAME=12,
         ):
             viewer = app.parse_args(["--viewer", "--annotations"])

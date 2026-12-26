@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from world_model.pipeline.pubsub import FrameBus, SubscriptionClosed
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.mock_source import mock_sensor_readings
+from tests.sensor_fixtures import mock_sensor_readings
 
 
 class BroadcastTests(unittest.IsolatedAsyncioTestCase):

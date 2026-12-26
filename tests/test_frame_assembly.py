@@ -2,12 +2,25 @@ import unittest
 
 import numpy as np
 
-from world_model.sensors.frame_assembly import FrameAssembler
-from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.sensors.frame_assembly import FrameAssembler, build_sensor_frame
+from tests.sensor_fixtures import mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
 
 
 class FrameAssemblyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_build_sensor_frame_uses_only_supplied_readings(self):
+        readings = {r.channel: r async for r in mock_sensor_readings(1)}
+        for channels in ({"camera"}, {"camera", "radar"}, {"camera", "lidar"}, set(readings)):
+            with self.subTest(channels=channels):
+                frame = build_sensor_frame({name: readings[name] for name in channels})
+                self.assertEqual(frame.reference_timestamp_us, readings["camera"].timestamp_us)
+                self.assertEqual(set(frame.capture_timestamps_us), channels)
+                self.assertEqual(set(frame.sensor_to_rig), channels)
+                self.assertEqual(frame.raw_radar_points_xyz_m is None, "radar" not in channels)
+                self.assertEqual(frame.raw_lidar_points_xyz_m is None, "lidar" not in channels)
+                self.assertEqual(frame.radar_points_xyz_m.shape, (1 if "radar" in channels else 0, 3))
+                self.assertEqual(frame.lidar_points_xyz_m.shape, (1 if "lidar" in channels else 0, 3))
+
     async def test_mock_assembly_and_offsets(self):
         assembler = FrameAssembler(interval_s=0)
         frames = []

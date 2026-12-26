@@ -2,15 +2,17 @@ import asyncio
 import threading
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from world_model.__main__ import run_capture
+from world_model.sensors.live_source import live_sensor_frames
 from world_model.adapters import SensorFrame
 from world_model.world.builder import WorldBuilder
-from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.mock_source import mock_sensor_readings
+from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames
+from tests.sensor_fixtures import mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
 
 
@@ -21,6 +23,57 @@ def reading(channel, timestamp=1, version="v1"):
 
 
 class CaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_startup_keeps_first_image_and_reuses_camera(self):
+        camera = Mock()
+        camera.read.side_effect = [(True, np.array([[[1, 2, i]]], dtype=np.uint8)) for i in (3, 4)]
+        with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
+                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera) as opened:
+            frames = [frame async for frame in live_sensor_frames(count=2)]
+        opened.assert_called_once()
+        camera.open.assert_called_once()
+        camera.release.assert_called_once()
+        self.assertEqual([f.image_rgb[0, 0].tolist() for f in frames], [[3, 2, 1], [4, 2, 1]])
+        self.assertTrue(all(set(f.capture_timestamps_us) == {"camera"} for f in frames))
+
+    async def test_live_startup_requires_a_usable_camera(self):
+        with patch.object(Path, "glob", return_value=iter([])), self.assertRaisesRegex(OSError, "not found"):
+            await anext(live_sensor_frames())
+        camera = Mock()
+        camera.read.return_value = False, None
+        with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
+                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera), \
+                self.assertRaisesRegex(OSError, "No image"):
+            await anext(live_sensor_frames())
+        camera.release.assert_called_once()
+
+    async def test_stopping_live_capture_releases_the_camera(self):
+        camera = Mock()
+        camera.read.return_value = True, np.zeros((2, 2, 3), dtype=np.uint8)
+        with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
+                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera):
+            frames = live_sensor_frames()
+            frame = await anext(frames)
+            self.assertEqual(set(frame.capture_timestamps_us), {"camera"})
+            camera.release.assert_not_called()
+            await frames.aclose()
+            camera.release.assert_called_once()
+
+    def test_waits_for_latest_reading_from_each_active_sensor(self):
+        for active, inactive in (("lidar", "radar"), ("radar", "lidar")):
+            with self.subTest(active=active):
+                assembler = FrameAssembler(interval_s=0, active_channels={"camera", active})
+                self.assertIsNone(assembler.add_sensor_reading(reading("camera", 1)))
+                self.assertIsNone(assembler.add_sensor_reading(reading(inactive, 2)))
+                self.assertIsNone(assembler.add_sensor_reading(reading("camera", 3)))
+                frame = assembler.add_sensor_reading(reading(active, 4))
+                self.assertEqual(frame.capture_timestamps_us, {"camera": 3, active: 4})
+                self.assertIsNone(assembler.add_sensor_reading(reading("camera", 5)))
+
+    def test_rejects_missing_camera_and_unknown_channels(self):
+        for channels in ({"lidar"}, {"camera", "unknown"}):
+            with self.subTest(channels=channels), self.assertRaises(ValueError):
+                FrameAssembler(active_channels=channels)
+
     async def test_mock_capture(self):
         recorded, scenes = [], []
         await run_capture(assemble_sensor_frames(mock_sensor_readings(1)), recorded.append, scenes.append)

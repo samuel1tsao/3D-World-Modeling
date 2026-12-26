@@ -74,7 +74,7 @@ queue delay, transfer and browser rendering are outside the processing measureme
 
 ```mermaid
 flowchart LR
-    Main[main] -. background capture .-> D[live_sensor_frames]
+    Main[main] -. background capture .-> D[live_sensor_frames in __main__]
     D -. USB worker .-> H[CyberTrack H5]
     H -->|Images| D
     D -->|Active channels and readings| A[Frame assembler]
@@ -88,9 +88,12 @@ flowchart LR
 
 On Thor, run `python -m world_model --capture live --model none --count 3` for a
 terminal check or `python -m world_model --capture live --web --model none` for preview.
-At startup [live_sensor_frames](world_model/sensors/live_source.py) finds the Adesso
-CyberTrack H5 under `/dev/v4l/by-id` and checks that it delivers an image. Capture
-uses that first image and the same open camera. Intrinsics are estimated for display.
+At startup [live_sensor_frames](world_model/__main__.py) starts the camera adapter.
+The adapter finds the Adesso CyberTrack H5 under `/dev/v4l/by-id` and opens it.
+`discover_active_sensors()` checks that the webcam delivers an image. Live
+startup passes the discovered channels and readings to the assembler, including
+the first image. The webcam is currently the only supported live device.
+Intrinsics are estimated for display.
 If the camera is missing or busy, correct the problem and restart live capture.
 
 Preview starts no recorder. It replaces the oldest pending frame if processing
@@ -290,7 +293,9 @@ in place of the example below.
 python -m world_model --replay recorder/2026_12_20_090405 --frame 1
 ```
 
-Replay reads the recorded scene automatically. Press Space to play or pause.
+Replay reads the recorded scene automatically. Samples require a front camera
+image. Replay displays the image with empty point arrays if radar or LiDAR
+readings are absent from the sample. Press Space to play or pause.
 For a read-only browser view of a completed recording, run:
 
 ```shell

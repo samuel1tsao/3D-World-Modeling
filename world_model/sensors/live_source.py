@@ -2,46 +2,14 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from world_model.adapters import SensorFrame
-from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.sensor_reading import SensorReading
-
-
-async def live_sensor_frames(count: int | None = None) -> AsyncGenerator[SensorFrame, None]:
-    """Discover working sensors once and assemble frames until capture stops."""
-    camera = read_camera()
-    try:
-        # The H5 is the only live device supported today. Require a real image.
-        first_image = await anext(camera)
-        active_channels = {first_image.channel}
-        height, width = first_image.data.shape[:2]
-        logging.info("Active sensors %s, camera %dx%d", sorted(active_channels), width, height)
-
-        async def readings() -> AsyncIterator[SensorReading]:
-            # Keep the image we used for discovery as the first frame.
-            yield first_image
-            async for image in camera:
-                yield image
-
-        frames = assemble_sensor_frames(readings(), active_channels=active_channels)
-        async with aclosing(frames):
-            async for frame in frames:
-                yield frame
-                if count is not None:
-                    count -= 1
-                    if count == 0:
-                        break
-    finally:
-        # Closing the stream waits for any pending USB read, then releases the camera.
-        await camera.aclose()
 
 
 async def read_camera() -> AsyncGenerator[SensorReading, None]:

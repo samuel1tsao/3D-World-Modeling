@@ -7,8 +7,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from world_model.__main__ import run_capture
-from world_model.sensors.live_source import live_sensor_frames
+from world_model.__main__ import live_sensor_frames, run_capture
 from world_model.adapters import SensorFrame
 from world_model.world.builder import WorldBuilder
 from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames
@@ -27,8 +26,10 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         camera = Mock()
         camera.read.side_effect = [(True, np.array([[[1, 2, i]]], dtype=np.uint8)) for i in (3, 4)]
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
-                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera) as opened:
+                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera) as opened, \
+                patch("world_model.__main__.assemble_sensor_frames", wraps=assemble_sensor_frames) as assemble:
             frames = [frame async for frame in live_sensor_frames(count=2)]
+        self.assertEqual(assemble.call_args.kwargs["active_channels"], {"camera"})
         opened.assert_called_once()
         camera.open.assert_called_once()
         camera.release.assert_called_once()

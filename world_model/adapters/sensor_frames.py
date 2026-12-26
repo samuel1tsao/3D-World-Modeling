@@ -102,23 +102,34 @@ def record_transform(record):
 def read_sensor_frame(dataset, scene, frame):
     sample = resolve_sample(dataset, scene, frame)
     camera = sensor_record(dataset, sample, "CAM_FRONT")
-    radar = sensor_record(dataset, sample, "RADAR_FRONT")
-    lidar = sensor_record(dataset, sample, "LIDAR_TOP")
+    radar = sensor_record(dataset, sample, "RADAR_FRONT") if "RADAR_FRONT" in sample["data"] else None
+    lidar = sensor_record(dataset, sample, "LIDAR_TOP") if "LIDAR_TOP" in sample["data"] else None
     camera_calibration = dataset.get("calibrated_sensor", camera["calibrated_sensor_token"])
     # Use where the car was when the photo was taken as the reference for all sensors.
     global_to_rig = np.linalg.inv(record_transform(dataset.get("ego_pose", camera["ego_pose_token"])))
 
-    radar_points = RadarPointCloud.from_file(dataset.get_sample_data_path(radar["token"])).points
-    lidar_points = LidarPointCloud.from_file(dataset.get_sample_data_path(lidar["token"])).points
+    radar_points = lidar_points = None
+    if radar is not None:
+        radar_points = RadarPointCloud.from_file(dataset.get_sample_data_path(radar["token"])).points
+    if lidar is not None:
+        lidar_points = LidarPointCloud.from_file(dataset.get_sample_data_path(lidar["token"])).points
+
+    timestamps = {"camera": camera["timestamp"]}
     sensor_to_rig = {"camera": record_transform(camera_calibration)}
     for name, record in (("radar", radar), ("lidar", lidar)):
+        if record is None:
+            continue
+        timestamps[name] = record["timestamp"]
         # Account for where the car was when each sensor recorded its points.
         sensor_to_ego = record_transform(dataset.get("calibrated_sensor", record["calibrated_sensor_token"]))
         ego_to_global = record_transform(dataset.get("ego_pose", record["ego_pose_token"]))
         sensor_to_rig[name] = global_to_rig @ ego_to_global @ sensor_to_ego
 
     # The radar speeds already account for the car's movement and cover two directions.
-    radar_velocity = np.column_stack((radar_points[8:10].T, np.zeros(radar_points.shape[1])))
+    radar_velocity = None
+    if radar_points is not None:
+        radar_velocity = np.column_stack((radar_points[8:10].T, np.zeros(radar_points.shape[1])))
+        radar_velocity = radar_velocity @ sensor_to_rig["radar"][:3, :3].T
     with Image.open(dataset.get_sample_data_path(camera["token"])) as image:
         image_rgb = np.asarray(image.convert("RGB"))
     annotations = read_frame_annotations(dataset, scene, sample["token"])
@@ -127,16 +138,22 @@ def read_sensor_frame(dataset, scene, frame):
         frame_id=sample["token"],
         reference_timestamp_us=sample["timestamp"],
         image_rgb=image_rgb,
-        capture_timestamps_us={"camera": camera["timestamp"], "radar": radar["timestamp"], "lidar": lidar["timestamp"]},
+        capture_timestamps_us=timestamps,
         camera_intrinsics=np.asarray(camera_calibration["camera_intrinsic"]),
         rig_to_camera=np.linalg.inv(sensor_to_rig["camera"]),
         sensor_to_rig=sensor_to_rig,
-        raw_radar_points_xyz_m=radar_points[:3].T,
-        raw_lidar_points_xyz_m=lidar_points[:3].T,
-        radar_points_xyz_m=transform_points(radar_points[:3].T, sensor_to_rig["radar"]),
-        lidar_points_xyz_m=transform_points(lidar_points[:3].T, sensor_to_rig["lidar"]),
-        lidar_intensity=lidar_points[3],
-        radar_velocity_xyz_mps=radar_velocity @ sensor_to_rig["radar"][:3, :3].T,
+        raw_radar_points_xyz_m=radar_points[:3].T if radar_points is not None else None,
+        raw_lidar_points_xyz_m=lidar_points[:3].T if lidar_points is not None else None,
+        radar_points_xyz_m=(
+            transform_points(radar_points[:3].T, sensor_to_rig["radar"])
+            if radar_points is not None else np.empty((0, 3))
+        ),
+        lidar_points_xyz_m=(
+            transform_points(lidar_points[:3].T, sensor_to_rig["lidar"])
+            if lidar_points is not None else np.empty((0, 3))
+        ),
+        lidar_intensity=lidar_points[3] if lidar_points is not None else None,
+        radar_velocity_xyz_mps=radar_velocity,
     )
 
 

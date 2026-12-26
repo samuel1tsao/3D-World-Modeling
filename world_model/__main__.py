@@ -7,8 +7,8 @@ import asyncio
 import logging
 import sys
 import threading
-from collections.abc import AsyncIterable, Callable, Iterable
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Iterable
+from contextlib import ExitStack, aclosing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,8 +30,10 @@ from world_model.recording.frame_log import log_sensor_frame
 from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, completed_recordings, latest_recording
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
-from world_model.sensors.live_source import live_sensor_frames
+from world_model.sensors import live_source
+from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
+from world_model.sensors.sensor_reading import SensorReading
 from world_model.viewer import ViewerPlayback
 from world_model.viewer.web_viewer import WebViewer
 from world_model.viewer.viewer_interface import SceneReceiver, Viewer
@@ -193,6 +195,42 @@ async def run_capture(
     if source_error is not None:
         raise source_error
     return model_subscription.dropped
+
+
+async def discover_active_sensors(camera_readings: AsyncIterator[SensorReading]) -> dict[str, SensorReading]:
+    """Return the first reading from each active sensor, keyed by channel."""
+    # The webcam is the only supported live device. Require a successful first read.
+    first_image = await anext(camera_readings)
+    return {first_image.channel: first_image}
+
+
+async def live_sensor_frames(count: int | None = None) -> AsyncGenerator[SensorFrame, None]:
+    """Yield assembled SensorFrames from the readings of active live sensors."""
+    camera_readings = live_source.read_camera()
+    try:
+        first_readings = await discover_active_sensors(camera_readings)
+        active_channels = set(first_readings)
+        height, width = first_readings["camera"].data.shape[:2]
+        logging.info("Active sensors %s, camera %dx%d", sorted(active_channels), width, height)
+
+        async def sensor_readings() -> AsyncIterator[SensorReading]:
+            # Send the readings used for discovery before asking for more.
+            for reading in first_readings.values():
+                yield reading
+            async for reading in camera_readings:
+                yield reading
+
+        frames = assemble_sensor_frames(sensor_readings(), active_channels=active_channels)
+        async with aclosing(frames):
+            async for frame in frames:
+                yield frame
+                if count is not None:
+                    count -= 1
+                    if count == 0:
+                        return
+    finally:
+        # Closing the stream waits for any pending USB read, then releases the camera.
+        await camera_readings.aclose()
 
 
 async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder, model: ModelInference | None) -> None:

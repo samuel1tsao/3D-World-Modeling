@@ -18,6 +18,7 @@ from world_model.recording.recorder import (
     RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
 )
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
+from world_model.viewer.playback import ViewerPlayback
 
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
@@ -51,6 +52,52 @@ class RecordingFolderTests(unittest.TestCase):
 
 @unittest.skipUnless((ROOT / "v1.0-mini" / "sample.json").is_file(), "nuScenes mini unavailable")
 class RecordingTests(unittest.TestCase):
+    def test_replay_accepts_camera_only_sample(self):
+        source = load_nuscenes_dataset(ROOT)
+        scene = "scene-0061"
+        expected = read_sensor_frame(source, scene, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "recording"
+            recorder = NuScenesRecorder(output, source_dataset=source, source_scene=scene)
+            recorder.write_sensor_frame(expected)
+            recorder.finish()
+
+            # Derive a camera-only fixture from the exported sample and camera file.
+            table = output / RECORDING_VERSION / "sample_data.json"
+            args = app.parse_args(["--replay", str(output)])
+            dataset = app.open_dataset(args)
+            camera_token = dataset.get("sample", expected.frame_id)["data"]["CAM_FRONT"]
+            captures = json.loads(table.read_text(encoding="utf-8"))
+            for capture in captures:
+                if capture["token"] != camera_token:
+                    (output / capture["filename"]).unlink()
+            with self.assertRaises(FileNotFoundError):
+                read_sensor_frame(dataset, scene, 0)
+            table.write_text(json.dumps([capture for capture in captures if capture["token"] == camera_token]),
+                             encoding="utf-8")
+
+            playback = ViewerPlayback(app.open_dataset(args), scene, 1)
+
+            async def load_frame():
+                playback.request_frame(0)
+                frames = playback.sensor_frames()
+                try:
+                    return await anext(frames)
+                finally:
+                    await frames.aclose()
+
+            actual = asyncio.run(load_frame())
+            self.assertEqual(actual.frame_id, expected.frame_id)
+            self.assertEqual(actual.reference_timestamp_us, expected.reference_timestamp_us)
+            self.assertEqual(actual.capture_timestamps_us, {"camera": expected.capture_timestamps_us["camera"]})
+            self.assertEqual(set(actual.sensor_to_rig), {"camera"})
+            for field in ("image_rgb", "camera_intrinsics", "rig_to_camera"):
+                np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+            self.assertEqual(actual.radar_points_xyz_m.shape, (0, 3))
+            self.assertEqual(actual.lidar_points_xyz_m.shape, (0, 3))
+            self.assertIsNone(actual.radar_velocity_xyz_mps)
+            self.assertIsNone(actual.lidar_intensity)
+
     def test_ide_capture_twice_and_replay_latest(self):
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
             app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=2, RECORDING_ROOT=Path(folder),

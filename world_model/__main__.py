@@ -172,6 +172,7 @@ async def run_capture(
     *,
     viewer: SceneReceiver | None = None,
     recorder_capacity: int = DEFAULT_RECORDER_CAPACITY,
+    stop_capture: asyncio.Event | None = None,
     builder: WorldBuilder = DEFAULT_BUILDER,
     model: ModelInference | None = None,
 ) -> int:
@@ -192,8 +193,19 @@ async def run_capture(
             tasks.create_task(write_sensor_frames(recording, write_sensor_frame))
         tasks.create_task(model_consumer.run(model_subscription, deliver))
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
+        if stop_capture is not None:
+            async def stop_publisher() -> None:
+                await stop_capture.wait()
+                # Closing the publisher lets the recorder drain all queued frames.
+                publisher.cancel()
 
-    source_error = publisher.result()
+            stopper = tasks.create_task(stop_publisher())
+            try:
+                await asyncio.wait({publisher})
+            finally:
+                stopper.cancel()
+
+    source_error = None if publisher.cancelled() else publisher.result()
     if source_error is not None:
         raise source_error
     return model_subscription.dropped
@@ -276,11 +288,16 @@ def capture_worker(
     builder: WorldBuilder,
     model: ModelInference | None,
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
+    *,
+    drain_on_close: bool = False,
 ):
-    """Run one capture pipeline and cancel it when its owner leaves the context."""
+    """Run capture in the background and optionally drain the recorder on close."""
+    stop_capture = asyncio.Event() if drain_on_close else None
+
     async def capture() -> None:
         try:
-            await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model)
+            await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model,
+                              stop_capture=stop_capture)
         except asyncio.CancelledError:
             return
         except Exception as exc:
@@ -289,7 +306,6 @@ def capture_worker(
         else:
             receiver.finish()
 
-    # Cancel even a pending sensor read when the UI exits.
     with asyncio.Runner() as runner:
         loop = runner.get_loop()
         task = loop.create_task(capture())
@@ -298,7 +314,7 @@ def capture_worker(
         try:
             yield
         finally:
-            loop.call_soon_threadsafe(task.cancel)
+            loop.call_soon_threadsafe(stop_capture.set if stop_capture is not None else task.cancel)
             worker.join()
 
 
@@ -326,12 +342,15 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
 
     with ExitStack() as live_worker:
         active_feed: WebPreview | None = None
+        recorder: WebcamRecorder | None = None
 
         def live_feed(_source: str) -> WebPreview | None:
             return active_feed
 
         def stop_live_feed(_source: str) -> None:
             nonlocal active_feed
+            if recorder is not None:
+                raise ValueError("Stop recording before leaving Live sensors")
             if active_feed is not None:
                 live_worker.close()
                 active_feed = None
@@ -344,10 +363,43 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
             live_worker.enter_context(capture_worker(feed, live_sensor_frames(args.count), builder, model))
             active_feed = feed
 
+        def start_recording() -> None:
+            nonlocal active_feed, recorder
+            if recorder is not None:
+                raise ValueError("A recording is already active")
+            if active_feed is None or active_feed.snapshot().ended:
+                raise ValueError("Start the live camera before recording")
+            new_recorder = WebcamRecorder(args.recordings_root)
+            live_worker.close()
+            feed = WebPreview()
+            live_worker.enter_context(capture_worker(
+                feed, live_sensor_frames(), builder, model, new_recorder.write_sensor_frame, drain_on_close=True,
+            ))
+            active_feed = feed
+            recorder = new_recorder
+
+        def stop_recording() -> str:
+            nonlocal active_feed, recorder
+            if recorder is None or active_feed is None:
+                raise ValueError("No recording is active")
+            live_worker.close()
+            error = active_feed.snapshot().error
+            try:
+                if error:
+                    raise OSError(f"Recording failed: {error}")
+                recorder.finish()
+                return recorder.output.name
+            finally:
+                recorder = None
+                active_feed = None
+                start_live_feed("live")
+
         viewer = WebViewer(initial, nuscenes_scene, start_frame=args.frame, port=args.web_port,
                            max_range_m=builder.max_range_m, fps=args.fps, recordings_root=args.recordings_root,
                            mode=mode, load_nuscenes=load_nuscenes, live_feed=live_feed,
-                           start_live_feed=start_live_feed, stop_live_feed=stop_live_feed)
+                           start_live_feed=start_live_feed, stop_live_feed=stop_live_feed,
+                           start_recording=start_recording, stop_recording=stop_recording,
+                           is_recording=lambda: recorder is not None)
         run_viewer(viewer, initial.sensor_frames(), builder, model,
                    write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
 

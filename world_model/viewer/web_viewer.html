@@ -40,6 +40,11 @@
     </select>
   </p>
   <p id="scene">Connecting…</p>
+  <p id="live-recording-controls" hidden>
+    <button id="start-recording" type="button">Record</button>
+    <button id="stop-recording" type="button" disabled>Stop</button>
+    <span id="recording-status" role="status"></span>
+  </p>
   <p id="scene-picker" hidden><label for="nuscenes-scene">nuScenes scene</label> <select id="nuscenes-scene"></select></p>
   <p id="recording-picker" hidden>
     <label for="recording">Recording</label>
@@ -78,7 +83,7 @@
       <p><small>Forward: up</small></p></section>
   </div>
   <p id="timestamps"></p><p id="error" role="alert"></p>
-  <p><small>Recording disabled. Sensor points are sampled for display.</small></p>
+  <p><small>Sensor points are sampled for display.</small></p>
 <script>
 "use strict";
 const element = id => document.getElementById(id);
@@ -195,6 +200,7 @@ async function pollLatest(session, sequence = 0) {
     if (frame.image) await draw(frame, session);
     if (session !== request) return;
     sequence = frame.sequence;
+    showRecordingState(frame.recording_active);
     element("error").textContent = frame.error || "";
     const status = frame.error ? "Stream failed" : frame.ended ? "Stream ended" :
       sequence ? "Monitoring" : "Waiting for a complete frame";
@@ -217,6 +223,28 @@ function updateRecordingPicker(data) {
   picker.disabled = !picker.options.length;
   element("download-recording").href = sourceURL("/recording.zip", data);
 }
+function showRecordingState(active) {
+  element("start-recording").disabled = active;
+  element("stop-recording").disabled = !active;
+  element("recording-status").textContent = active ? "Recording…" : "";
+}
+async function changeRecording(start) {
+  ++request;
+  for (const id of ["source", "start-recording", "stop-recording"]) element(id).disabled = true;
+  try {
+    const result = await getJSON("/api/live-recording", {method: start ? "POST" : "DELETE"});
+    info.recording_active = result.recording_active;
+    showSource(info);
+    element("notice").textContent = start ? "" : "Saved " + result.saved_recording + ". Open Saved recordings to replay.";
+  } catch (error) {
+    showSource(info);
+    element("notice").textContent = error.message;
+  } finally {
+    element("source").disabled = false;
+  }
+}
+element("start-recording").onclick = () => changeRecording(true);
+element("stop-recording").onclick = () => changeRecording(false);
 function showSource(data) {
   stop();
   const session = ++request;
@@ -226,6 +254,8 @@ function showSource(data) {
   source.value = data.source;
   const replay = data.source === "replay";
   element("recording-picker").hidden = !replay;
+  element("live-recording-controls").hidden = !data.recording_controls;
+  showRecordingState(data.recording_active);
   if (replay) updateRecordingPicker(data);
   element("scene-picker").hidden = data.source !== "nuscenes";
   if (data.scenes) {

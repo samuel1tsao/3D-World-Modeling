@@ -32,7 +32,9 @@ def box_edges_xy(boxes: tuple[Box3D, ...]) -> list:
 def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: str, start_frame: int, *,
                  max_range_m: float | None, fps: float, recordings_root: Path | None, mode: str,
                  load_nuscenes: Callable | None, live_feed: Callable[[str], WebPreview | None] | None,
-                 start_live_feed: Callable[[str], None] | None, stop_live_feed: Callable[[str], None] | None):
+                 start_live_feed: Callable[[str], None] | None, stop_live_feed: Callable[[str], None] | None,
+                 start_recording: Callable[[], None] | None = None, stop_recording: Callable[[], str] | None = None,
+                 is_recording: Callable[[], bool] | None = None):
     """Live clients sample the latest result. Replay requests a specific frame."""
     if playback and playback.total_frames and not 0 <= start_frame < playback.total_frames:
         raise ValueError(f"Invalid start frame {start_frame} for {playback.total_frames} frames")
@@ -118,13 +120,38 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             elif change is None or source != "live":
                 self.json_response(404, {"error": "Live source is unavailable"})
             else:
-                change(source)
-                self.json_response(200, {"source": source})
+                try:
+                    change(source)
+                except ValueError as error:
+                    self.json_response(409, {"error": str(error)})
+                else:
+                    self.json_response(200, {"source": source})
+
+        def change_recording(self, start: bool) -> None:
+            if not self.local_action_allowed():
+                self.json_response(403, {"error": "Recording controls require the local viewer"})
+            elif start_recording is None or stop_recording is None:
+                self.json_response(404, {"error": "Live recording is unavailable"})
+            else:
+                try:
+                    if start:
+                        start_recording()
+                        result = {"recording_active": True}
+                    else:
+                        result = {"recording_active": False, "saved_recording": stop_recording()}
+                except ValueError as error:
+                    self.json_response(409, {"error": str(error)})
+                except (OSError, RuntimeError) as error:
+                    self.json_response(500, {"error": str(error)})
+                else:
+                    self.json_response(200, result)
 
         def do_POST(self) -> None:
             request = urlsplit(self.path)
             if request.path == "/api/live":
                 self.change_live_feed(request, start_live_feed)
+            elif request.path == "/api/live-recording":
+                self.change_recording(start=True)
             else:
                 self.json_response(404, {"error": "Unknown request"})
 
@@ -133,6 +160,9 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             request = urlsplit(self.path)
             if request.path == "/api/live":
                 self.change_live_feed(request, stop_live_feed)
+                return
+            if request.path == "/api/live-recording":
+                self.change_recording(start=False)
                 return
             if not self.local_action_allowed():
                 self.json_response(403, {"error": "Recording deletion requires the local viewer"})
@@ -179,6 +209,8 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     use_start = selected_mode == mode and not query.get("scene") and not name
                     info = dict(live=live, source=selected_mode, scene=selected_mode if live else scene,
                                 count=0, start=0, fps=fps, recordings=recordings,
+                                recording_controls=live and start_recording is not None,
+                                recording_active=bool(live and is_recording and is_recording()),
                                 download_recording=recording is not None, delete_recording=managed,
                                 recording=recording if managed else None,
                                 initial_recording=recording if not managed else None, reload_id=reload_id)
@@ -213,6 +245,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                 snapshot = feed.snapshot()
                 age = None if snapshot.received is None else time.monotonic() - snapshot.received
                 status = dict(sequence=snapshot.sequence, age=age, ended=snapshot.ended, error=snapshot.error)
+                status["recording_active"] = bool(is_recording and is_recording())
                 since = query.get("since", [""])[0]
                 if snapshot.latest is None or since == str(snapshot.sequence):
                     self.json_response(200, status)
@@ -308,7 +341,10 @@ class WebViewer:
                  mode: str = "live", load_nuscenes: Callable | None = None,
                  live_feed: Callable[[str], WebPreview | None] | None = None,
                  start_live_feed: Callable[[str], None] | None = None,
-                 stop_live_feed: Callable[[str], None] | None = None) -> None:
+                 stop_live_feed: Callable[[str], None] | None = None,
+                 start_recording: Callable[[], None] | None = None,
+                 stop_recording: Callable[[], str] | None = None,
+                 is_recording: Callable[[], bool] | None = None) -> None:
         self.playback = playback
         self.preview = WebPreview()
         self.scene = scene
@@ -322,6 +358,9 @@ class WebViewer:
         self.live_feed = live_feed
         self.start_live_feed = start_live_feed
         self.stop_live_feed = stop_live_feed
+        self.start_recording = start_recording
+        self.stop_recording = stop_recording
+        self.is_recording = is_recording
 
     def receive_scene(self, scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
         request_id = self.playback.request_id_for(frame) if self.playback else None
@@ -338,7 +377,9 @@ class WebViewer:
                                max_range_m=self.max_range_m, fps=self.fps,
                                recordings_root=self.recordings_root, mode=self.mode,
                                load_nuscenes=self.load_nuscenes, live_feed=self.live_feed,
-                               start_live_feed=self.start_live_feed, stop_live_feed=self.stop_live_feed)
+                               start_live_feed=self.start_live_feed, stop_live_feed=self.stop_live_feed,
+                               start_recording=self.start_recording, stop_recording=self.stop_recording,
+                               is_recording=self.is_recording)
         with HTTPServer(("127.0.0.1", self.port), handler) as server:
             print(f"Browser viewer at http://127.0.0.1:{server.server_port} (Ctrl+C to stop)", flush=True)
             try:

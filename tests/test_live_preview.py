@@ -16,7 +16,7 @@ from tests.sensor_fixtures import mock_camera_readings
 
 
 class LivePreviewTests(unittest.TestCase):
-    def run_preview(self, check, *options, model=None):
+    def run_preview(self, check, *options, model=None, recordings=0):
         serve = HTTPServer.serve_forever
 
         def interact(server):
@@ -43,7 +43,33 @@ class LivePreviewTests(unittest.TestCase):
                 args.extend(["--model", "none"])
             app.main(args, model=model)
             recorder.assert_not_called()
-            self.assertEqual(list(Path(root).iterdir()), [])
+            self.assertEqual(len(list(Path(root).iterdir())), recordings)
+
+    def test_recording_stops_drains_and_opens_from_saved_recordings(self):
+        async def camera_readings():
+            async for reading in mock_camera_readings(2):
+                yield reading
+            await asyncio.Event().wait()
+
+        def check(get):
+            self.wait_for(get, lambda frame: frame.get("image"))
+            self.assertTrue(get("live-recording", method="POST")["recording_active"])
+            self.wait_for(get, lambda frame: frame["sequence"] >= 2 and frame["recording_active"])
+            self.assertEqual(get("viewer?source=replay")["recordings"], [])
+            with self.assertRaises(HTTPError) as failure:
+                get("live?source=live", method="DELETE")
+            self.assertEqual(failure.exception.code, 409)
+            saved = get("live-recording", method="DELETE")["saved_recording"]
+            get("live?source=live", method="DELETE")
+            replay = get("viewer?source=replay")
+            self.assertEqual((replay["recording"], replay["count"]), (saved, 2))
+            frame = get("frame?source=replay&index=1")
+            self.assertTrue(frame["image"])
+            self.assertEqual(frame["timestamps"], {"camera": 500000})
+            self.assertEqual((frame["lidar"], frame["radar"]), ([], []))
+
+        with patch("world_model.sensors.live_source.read_camera", camera_readings):
+            self.run_preview(check, recordings=1)
 
     def wait_for(self, get, condition):
         deadline = time.monotonic() + 5

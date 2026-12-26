@@ -223,7 +223,8 @@ sequenceDiagram
 
 - Both [MatplotlibViewer](world_model/viewer/matplotlib_viewer.py) and [WebViewer](world_model/viewer/web_viewer.py) implement [Viewer](world_model/viewer/viewer_interface.py). A finite source or error calls `finish` so the browser shows stream status and the last result.
 - **Timing (monotonic server clock):** *Processing* measures worker dispatch + inference + world building. *Result age at server* measures time since the result reached `WebViewer`. Acquisition, queue wait, transfer, and browser rendering are excluded.
-- **Web live preview:** [WebPreview](world_model/viewer/web_preview.py) starts no recorder, keeps only the latest complete pair, polls at `--fps` (default `2` Hz), and skips unchanged frames. Use `--count 10` to stop after 10 frames and keep the last preview visible.
+- **Web live preview:** [WebPreview](world_model/viewer/web_preview.py) keeps only the latest complete pair, polls at `--fps` (default `2` Hz), and skips unchanged frames. Use `--count 10` to stop preview after 10 frames and keep the last preview visible.
+- In **Live sensors**, select **Record**, then **Stop** to finish the run. The preview briefly reconnects at each transition. The recorder drains its queue before the clip appears under **Saved recordings**.
 - **Local web dev reload:**
   ```sh
   python -m pip install watchfiles

@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 
 from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
-from world_model.models import BEVFormer, GroundTruth, ModelInference, BEVFusion
+from world_model.models import BEVFormer, BEVFusion, ModelInference
 from world_model.models.consumer import ModelConsumer
 from world_model.models.interface import SharedInference
 from world_model.pipeline.publisher import publish_sensor_frames
@@ -53,7 +53,7 @@ DEFAULT_VERSION = "v1.0-mini"
 DEFAULT_SCENE = "scene-0061"  # Scene name or token
 
 # Model inference and world building
-DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth", "bevformer".
+DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth", "bevformer", "bevfusion".
 DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
 BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
 WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
@@ -160,7 +160,7 @@ def select_inference_model(name: str) -> ModelInference | None:
         if BEVFORMER_BACKEND is None:
             raise SystemExit("Set BEVFORMER_BACKEND to a calibrated rig-box predictor in __main__.py.")
         return BEVFormer(BEVFORMER_BACKEND)
-    if name == 'bevfusion':
+    if name == "bevfusion":
         return BEVFusion()
     raise SystemExit(f"Unknown model: {name}")
 

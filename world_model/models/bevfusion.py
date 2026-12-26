@@ -1,5 +1,6 @@
 """Run the BEVFusion checkpoint on the camera and LiDAR supplied by a SensorFrame."""
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -7,10 +8,27 @@ from world_model import Box3D, Scene
 from world_model.adapters import SensorFrame
 from world_model.geometry.transforms import transform_points
 
+if TYPE_CHECKING:
+    import torch
+
 MMDET3D = Path(__file__).resolve().parents[2] / "mmdetection3d"
 MODEL_NAME = "bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d"
 CONFIG = MMDET3D / "projects/BEVFusion/configs" / f"{MODEL_NAME}.py"
 CHECKPOINT = MMDET3D / "checkpoints" / f"{MODEL_NAME}-5239b1af-mmcv.pth"
+
+
+def load_checkpoint_weights(checkpoint: Path) -> dict[str, "torch.Tensor"]:
+    """Read the official MMEngine checkpoint or its tensor-only MMCV conversion."""
+    import torch
+    from mmengine.logging import HistoryBuffer
+
+    # The upstream training history includes NumPy statistics alongside the tensors.
+    metadata_types = [
+        HistoryBuffer, np.core.multiarray._reconstruct, np.core.multiarray.scalar,
+        np.ndarray, np.dtype, np.dtypes.Float64DType, np.dtypes.Int64DType,
+    ]
+    with torch.serialization.safe_globals(metadata_types):
+        return torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
 
 
 def _frame_inputs(frame: SensorFrame, lidar_to_rig: np.ndarray) -> dict:
@@ -48,16 +66,15 @@ class BEVFusion:
 
     def __init__(self, checkpoint: Path = CHECKPOINT, *,
                  device: str = "cuda:0", min_confidence: float = 0.3):
-        import torch
         from mmdet3d.apis import init_model
         from mmengine.dataset import Compose
 
         if not 0 <= min_confidence <= 1:
             raise ValueError("min_confidence must be between 0 and 1")
-        # The trusted full checkpoint includes MMEngine metadata and all backbone weights.
-        weights = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        # The checkpoint already includes the image backbone.
+        weights = load_checkpoint_weights(checkpoint)
         self.model = init_model(CONFIG, device=device, cfg_options={"model.img_backbone.init_cfg": None})
-        self.model.load_state_dict(weights["state_dict"])
+        self.model.load_state_dict(weights)
         self.classes = self.model.cfg.class_names
         pipeline = self.model.cfg.test_dataloader.dataset.pipeline
         # SensorFrame already contains decoded measurements. Keep the checkpoint's

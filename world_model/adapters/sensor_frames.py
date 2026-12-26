@@ -139,6 +139,7 @@ def read_sensor_frame(dataset, scene, frame):
         reference_timestamp_us=sample["timestamp"],
         image_rgb=image_rgb,
         capture_timestamps_us=timestamps,
+        calibration_version=camera_calibration.get("calibration_version"),
         camera_intrinsics=np.asarray(camera_calibration["camera_intrinsic"]),
         rig_to_camera=np.linalg.inv(sensor_to_rig["camera"]),
         sensor_to_rig=sensor_to_rig,

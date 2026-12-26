@@ -67,6 +67,15 @@ def link_sequence(records):
         record["next"] = records[index + 1]["token"] if index + 1 < len(records) else ""
 
 
+def publish_recording_tables(output: Path, tables: dict[str, list[dict]]) -> None:
+    """Expose the version directory to replay only after every table is written."""
+    staging = output / ".incomplete"
+    staging.mkdir()
+    for name, rows in tables.items():
+        (staging / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
+    staging.rename(output / RECORDING_VERSION)
+
+
 class NuScenesRecorder:
     """Log every frame and write a nuScenes dataset when an output is configured."""
 
@@ -171,8 +180,4 @@ class NuScenesRecorder:
             "sensor": self._related_records("sensor", mounts, "sensor_token"),
             "category": [], "attribute": [], "visibility": [], "instance": [], "sample_annotation": [],
         }
-        staging = self.output / ".incomplete"
-        staging.mkdir()
-        for name, rows in tables.items():
-            (staging / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
-        staging.rename(self.output / RECORDING_VERSION)
+        publish_recording_tables(self.output, tables)

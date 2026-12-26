@@ -25,6 +25,36 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
 class RecordingFolderTests(unittest.TestCase):
+    def test_live_recording_command_publishes_two_camera_only_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runs = []
+            for count in (2, 1):
+                with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(count)):
+                    app.main(["--capture", "live", "--record", "--count", str(count),
+                              "--model", "none", "--recordings-root", folder])
+                runs.append(latest_recording(root))
+
+            self.assertNotEqual(*runs)
+            for args, expected, count in (
+                (["--replay", "--recordings-root", folder], runs[1], 1),
+                (["--replay", str(runs[0])], runs[0], 2),
+            ):
+                options = app.parse_args(args)
+                dataset = app.open_dataset(options)
+                self.assertEqual(Path(dataset.dataroot), expected.resolve())
+                self.assertEqual(scene_frame_count(dataset, options.scene), count)
+                frame = read_sensor_frame(dataset, options.scene, count - 1)
+                self.assertEqual(set(frame.capture_timestamps_us), {"camera"})
+                self.assertEqual(frame.radar_points_xyz_m.shape, (0, 3))
+                self.assertEqual(frame.lidar_points_xyz_m.shape, (0, 3))
+            self.assertEqual(set(root.iterdir()), set(runs))
+
+    def test_live_recording_requires_bounded_terminal_capture(self):
+        for options in ([], ["--web", "--count", "1"]):
+            with self.assertRaisesRegex(SystemExit, "finite --count"):
+                app.main(["--capture", "live", "--record", *options])
+
     def test_live_capture_does_not_create_a_recording(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
             with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):

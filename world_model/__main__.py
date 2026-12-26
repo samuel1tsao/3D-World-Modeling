@@ -28,6 +28,7 @@ from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
 from world_model.recording.frame_log import log_sensor_frame
 from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, completed_recordings, latest_recording
+from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 from world_model.sensors import live_source
@@ -123,6 +124,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--web", action="store_true", help="Serve replay or live preview in a browser")
     parser.add_argument("--web-port", type=int, default=8765, help="Local browser port (default: %(default)s)")
     parser.add_argument("--recordings-root", type=Path, default=None, help="Folder containing completed recordings")
+    parser.add_argument("--record", action="store_true", help="Save terminal live capture to the recordings root")
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     args = parser.parse_args(argv)
@@ -241,8 +243,16 @@ async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder
 
     if args.mode != "nuscenes":
         if args.record_to is not None:
-            raise SystemExit("Live capture cannot write recordings")
-        await run_capture(live_sensor_frames(args.count), log_sensor_frame, handle_scene, model=model, builder=builder)
+            raise SystemExit("Use --record with --recordings-root for live recordings")
+        webcam_recorder = WebcamRecorder(args.recordings_root) if args.record else None
+        write_frame = log_sensor_frame
+        if webcam_recorder is not None:
+            print("Recording webcam to", webcam_recorder.output, flush=True)
+            write_frame = webcam_recorder.write_sensor_frame
+        await run_capture(live_sensor_frames(args.count), write_frame, handle_scene, model=model, builder=builder)
+        if webcam_recorder is not None:
+            await asyncio.to_thread(webcam_recorder.finish)
+            print(f'Replay with python -m world_model --replay "{webcam_recorder.output}"')
         return
 
     dataset = load_nuscenes_dataset(args.data_root, version=args.version)
@@ -351,6 +361,8 @@ def main(argv: list[str] | None = None, *, model: ModelInference | None = None) 
         raise SystemExit("--web-port must be between 0 and 65535")
     if args.count is not None and args.count < 1:
         raise ValueError("--count must be positive")
+    if args.record and (args.mode != "live" or args.web or args.count is None):
+        raise SystemExit("--record requires terminal --capture live with a finite --count")
     if args.record_to is not None and args.mode not in CAPTURE_SOURCES:
         raise ValueError("--record-to requires --capture")
     if args.mode not in ("synthetic", "list-scenes"):

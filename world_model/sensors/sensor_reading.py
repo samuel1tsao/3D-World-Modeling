@@ -5,6 +5,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+SENSOR_CHANNELS = frozenset({"camera", "radar", "lidar"})
+
 
 class InvalidSensorReading(ValueError):
     """A rejected capture whose reason can be reported to the source."""
@@ -22,7 +24,7 @@ class SensorReading:
 
     def validated_snapshot(self, last_timestamp_us: int) -> SensorReading:
         """Check the capture before copying buffers the source may reuse."""
-        if not isinstance(self.channel, str) or self.channel not in ("camera", "radar", "lidar"):
+        if not isinstance(self.channel, str) or self.channel not in SENSOR_CHANNELS:
             raise InvalidSensorReading("unknown_channel")
         timestamp = self.timestamp_us
         if not isinstance(timestamp, (int, np.integer)) or isinstance(timestamp, bool) or timestamp < 0:

@@ -4,21 +4,27 @@ import math
 import time
 import uuid
 import warnings
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Set
 
 import numpy as np
 
 from world_model.adapters import SensorFrame
 from world_model.geometry.transforms import transform_points
 
-from .sensor_reading import InvalidSensorReading, SensorReading
+from .sensor_reading import SENSOR_CHANNELS, InvalidSensorReading, SensorReading
 
 
 def build_sensor_frame(readings: dict[str, SensorReading]) -> SensorFrame:
-    """Combine three matched snapshots using the camera capture as reference."""
+    """Build a camera-referenced frame with any matched radar and LiDAR readings."""
     camera = readings["camera"]
-    radar = readings["radar"]
-    lidar = readings["lidar"]
+    radar = readings.get("radar")
+    lidar = readings.get("lidar")
+
+    def rig_points(reading: SensorReading | None) -> np.ndarray:
+        # The viewer expects XYZ arrays. Only measured sensors have raw data and a timestamp.
+        if reading is None:
+            return np.empty((0, 3))
+        return transform_points(reading.data, reading.sensor_to_rig)
 
     return SensorFrame(
         frame_id=uuid.uuid4().hex,
@@ -27,17 +33,17 @@ def build_sensor_frame(readings: dict[str, SensorReading]) -> SensorFrame:
         image_rgb=camera.data,
         camera_intrinsics=camera.camera_intrinsics,
         rig_to_camera=np.linalg.inv(camera.sensor_to_rig),
-        raw_radar_points_xyz_m=radar.data,
-        raw_lidar_points_xyz_m=lidar.data,
-        radar_points_xyz_m=transform_points(radar.data, radar.sensor_to_rig),
-        lidar_points_xyz_m=transform_points(lidar.data, lidar.sensor_to_rig),
+        raw_radar_points_xyz_m=radar.data if radar is not None else None,
+        raw_lidar_points_xyz_m=lidar.data if lidar is not None else None,
+        radar_points_xyz_m=rig_points(radar),
+        lidar_points_xyz_m=rig_points(lidar),
         sensor_to_rig={key: item.sensor_to_rig for key, item in readings.items()},
         calibration_version=camera.calibration_version,
     )
 
 
 class FrameAssembler:
-    """Match one reading per sensor, using camera capture time as reference.
+    """Match the latest reading from each active sensor, using camera time as reference.
 
     Sensor timestamps must use the same clock. Expiration uses monotonic time.
     Readings are replaced while waiting and never reused in another frame.
@@ -50,7 +56,12 @@ class FrameAssembler:
         timeout_s: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         report: Callable[[SensorReading, str], None] | None = None,
+        *,
+        active_channels: Set[str] = SENSOR_CHANNELS,
     ) -> None:
+        self.active_channels = frozenset(active_channels)
+        if "camera" not in self.active_channels or not self.active_channels.issubset(SENSOR_CHANNELS):
+            raise ValueError("Active channels must include camera and may also include radar and lidar")
         if interval_s < 0 or max_skew_us < 0 or timeout_s <= 0:
             raise ValueError("Invalid timing configuration")
         self.interval_s = interval_s
@@ -63,6 +74,9 @@ class FrameAssembler:
 
     def add_sensor_reading(self, sensor_reading: SensorReading) -> SensorFrame | None:
         channel = sensor_reading.channel
+        # Skip inactive devices before copying buffers. Unknown channels still fail validation.
+        if isinstance(channel, str) and channel in SENSOR_CHANNELS and channel not in self.active_channels:
+            return None
         last_timestamp = self._last_timestamps.get(channel, -1) if isinstance(channel, str) else -1
         try:
             sensor_reading = sensor_reading.validated_snapshot(last_timestamp)
@@ -109,7 +123,9 @@ class FrameAssembler:
     def try_build_frame(self) -> SensorFrame | None:
         """Return a frame when pending readings match, or None."""
         now = self.clock()
-        if len(self.pending) != 3:
+        # Only active sensors can have pending readings. Wait for one from each.
+        missing_channels = self.active_channels.difference(self.pending)
+        if missing_channels:
             return None
         readings = {k: value[0] for k, value in self.pending.items()}
         timestamps = {k: r.timestamp_us for k, r in readings.items()}
@@ -147,19 +163,16 @@ async def expire_unmatched_readings(frame_assembler: FrameAssembler, check_inter
 async def assemble_sensor_frames(
     combined_sensor_readings: AsyncIterable[SensorReading],
     *,
+    active_channels: Set[str] = SENSOR_CHANNELS,
     max_skew_us: int = 50_000,
     timeout_s: float = 1.0,
     report: Callable[[SensorReading, str], None] = warn_reading,
 ) -> AsyncIterator[SensorFrame]:
-    """Match camera, radar and LiDAR readings from one combined async stream.
-
-    Each iteration receives one reading from any channel. The assembler keeps
-    unmatched readings and returns a frame only when all three channels match.
-    The caller receives each completed frame through yield.
-    """
+    """Yield a frame when the latest readings from all active channels match."""
     if not math.isfinite(timeout_s) or timeout_s <= 0 or type(max_skew_us) is not int or max_skew_us < 0:
         raise ValueError("Invalid capture timing")
-    frame_assembler = FrameAssembler(interval_s=0, max_skew_us=max_skew_us, timeout_s=timeout_s, report=report)
+    frame_assembler = FrameAssembler(interval_s=0, active_channels=active_channels,
+                                     max_skew_us=max_skew_us, timeout_s=timeout_s, report=report)
     expiry_task = asyncio.create_task(expire_unmatched_readings(frame_assembler, min(timeout_s, 0.1)))
     try:
         async for sensor_reading in combined_sensor_readings:

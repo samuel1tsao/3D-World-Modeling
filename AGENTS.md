@@ -26,8 +26,8 @@
 
 - Record only assembled `SensorFrame` data. Use the nuScenes dataset structure
   accepted by the existing reader.
-- Mock capture simulates sensor delivery without writing recordings.
-  Replay is read-only and must never create a recording.
+- Automated tests simulate sensor delivery. Live capture reads discovered
+  hardware. Replay is read-only and must never create a recording.
 - Keep recording independent of visualization and inference. Capture must
   work without a viewer.
 - Treat live and replay as data source modes. Web and Matplotlib are viewer

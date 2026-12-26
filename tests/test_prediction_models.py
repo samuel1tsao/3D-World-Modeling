@@ -12,7 +12,7 @@ from world_model.world.builder import WorldBuilder
 from world_model.geometry.transforms import camera_pose_in_rig, project_points
 from world_model.models import BEVFormer, ImageDetection, YoloLidar
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.mock_source import mock_sensor_readings
+from tests.sensor_fixtures import mock_sensor_readings
 
 
 class PredictionTests(unittest.IsolatedAsyncioTestCase):

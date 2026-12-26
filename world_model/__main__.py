@@ -8,6 +8,7 @@ import logging
 import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, aclosing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +23,7 @@ from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
 from world_model.models import BEVFormer, ModelInference
 from world_model.models.consumer import ModelConsumer
-from world_model.models.interface import SharedInference
+from world_model.models.selection import ModelSelection
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
@@ -33,6 +34,7 @@ from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 from world_model.sensors import live_source
 from world_model.sensors.frame_assembly import assemble_sensor_frames
+from world_model.sensors.mock_source import mock_sensor_readings
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from world_model.sensors.sensor_reading import SensorReading
 from world_model.viewer import ViewerPlayback
@@ -55,6 +57,12 @@ DEFAULT_SCENE = "scene-0061"  # Scene name or token
 
 # Model inference and world building
 DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth", "yolo_depth_baseline", "yolo_lidar", "bevformer"
+WEB_MODEL_OPTIONS = {
+    "none": "None",
+    "yolo_depth_baseline": "YOLO + Depth Anything (pretrained)",
+    "yolo_depth": "YOLO + Depth Anything (fine-tuned)",
+    "yolo_lidar": "YOLO + LiDAR (requires LiDAR)",
+}
 DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
 BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
 WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
@@ -115,8 +123,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
     parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
-    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "yolo_depth_baseline", "yolo_lidar", "bevformer", "none"),
-                        default=DEFAULT_MODEL, help="Model or annotation-only preset (default: %(default)s)")
+    parser.add_argument("--model", choices=("ground_truth", *WEB_MODEL_OPTIONS, "bevformer"),
+                        help="Initial model (web default: none)")
     parser.add_argument("--annotations", action=argparse.BooleanOptionalAction,
                         help="Show dataset labels independently of inference (default: on except for --model none)")
     parser.add_argument("--max-range", type=float, default=DEFAULT_MAX_RANGE_M,
@@ -131,6 +139,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
     parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
     args = parser.parse_args(argv)
+    args.model = args.model or ("none" if args.web else DEFAULT_MODEL)
     if args.annotations is None:
         args.annotations = args.model != "none"
     # Preserve the original annotation-only command without creating a model.
@@ -189,11 +198,12 @@ async def run_capture(
     stop_capture: asyncio.Event | None = None,
     builder: WorldBuilder = DEFAULT_BUILDER,
     model: ModelInference | None = None,
+    model_selection: ModelSelection | None = None,
 ) -> int:
     """Publish once. Only subscribe a recorder when the caller supplies a writer."""
     bus = FrameBus()
     model_subscription = bus.subscribe("model", capacity=1, overflow="drop_oldest")
-    model_consumer = ModelConsumer(model=model, builder=builder)
+    model_consumer = ModelConsumer(model=model, builder=builder, model_selection=model_selection)
 
     def deliver(scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
         if viewer is not None:
@@ -304,6 +314,7 @@ def capture_worker(
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
     *,
     drain_on_close: bool = False,
+    model_selection: ModelSelection | None = None,
 ):
     """Run capture in the background and optionally drain the recorder on close."""
     stop_capture = asyncio.Event() if drain_on_close else None
@@ -311,7 +322,7 @@ def capture_worker(
     async def capture() -> None:
         try:
             await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model,
-                              stop_capture=stop_capture)
+                              stop_capture=stop_capture, model_selection=model_selection)
         except asyncio.CancelledError:
             return
         except Exception as exc:
@@ -333,16 +344,15 @@ def capture_worker(
 
 
 def run_viewer(viewer: Viewer, frames: AsyncIterable[SensorFrame], builder: WorldBuilder,
-               model: ModelInference | None, write_sensor_frame: Callable[[SensorFrame], None] | None = None) -> None:
-    with capture_worker(viewer, frames, builder, model, write_sensor_frame):
+               model: ModelInference | None, write_sensor_frame: Callable[[SensorFrame], None] | None = None,
+               *, model_selection: ModelSelection | None = None) -> None:
+    with capture_worker(viewer, frames, builder, model, write_sensor_frame, model_selection=model_selection):
         viewer.run()
 
 
 def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: ModelInference | None) -> None:
     """Configure stored playback and start the live capture pipeline only on demand."""
     mode = "nuscenes" if args.mode == "viewer" else args.mode
-    if model is not None:
-        model = SharedInference(model)
     nuscenes_scene = args.scene
     initial = ViewerPlayback(None, "", 0)
     if mode == "replay":
@@ -354,40 +364,53 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
     def load_nuscenes():
         return load_nuscenes_dataset(args.data_root, version=args.version)
 
-    with ExitStack() as live_worker:
+    model_options = dict(WEB_MODEL_OPTIONS)
+    if BEVFORMER_BACKEND is not None:
+        model_options["bevformer"] = "BEVFormer"
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-loader") as loader, ExitStack() as live_worker:
+        model_selection = ModelSelection(model_options, select_inference_model, loader, args.model, model)
+        active_source: str | None = None
         active_feed: WebPreview | None = None
         recorder: WebcamRecorder | None = None
 
-        def live_feed(_source: str) -> WebPreview | None:
-            return active_feed
+        def live_feed(source: str) -> WebPreview | None:
+            return active_feed if active_source == source else None
 
-        def stop_live_feed(_source: str) -> None:
-            nonlocal active_feed
+        def stop_live_feed(source: str) -> None:
+            nonlocal active_source, active_feed
+            if active_source != source:
+                return
             if recorder is not None:
                 raise ValueError("Stop recording before leaving Live sensors")
-            if active_feed is not None:
-                live_worker.close()
-                active_feed = None
+            live_worker.close()
+            active_source = None
+            active_feed = None
 
-        def start_live_feed(_source: str) -> None:
-            nonlocal active_feed
-            if active_feed is not None:
+        def start_live_feed(source: str) -> None:
+            nonlocal active_source, active_feed
+            if active_source == source and active_feed is not None:
                 return
+            if active_source is not None:
+                stop_live_feed(active_source)
+            frames = (assemble_sensor_frames(mock_sensor_readings(None)) if source == "mock"
+                      else live_sensor_frames(args.count))
             feed = WebPreview()
-            live_worker.enter_context(capture_worker(feed, live_sensor_frames(args.count), builder, model))
-            active_feed = feed
+            live_worker.enter_context(capture_worker(feed, frames, builder, None, model_selection=model_selection))
+            active_source, active_feed = source, feed
 
         def start_recording() -> None:
             nonlocal active_feed, recorder
             if recorder is not None:
                 raise ValueError("A recording is already active")
-            if active_feed is None or active_feed.snapshot().ended:
+            if active_source != "live" or active_feed is None or active_feed.snapshot().ended:
                 raise ValueError("Start the live camera before recording")
             new_recorder = WebcamRecorder(args.recordings_root)
             live_worker.close()
             feed = WebPreview()
             live_worker.enter_context(capture_worker(
-                feed, live_sensor_frames(), builder, model, new_recorder.write_sensor_frame, drain_on_close=True,
+                feed, live_sensor_frames(), builder, None, new_recorder.write_sensor_frame, drain_on_close=True,
+                model_selection=model_selection,
             ))
             active_feed = feed
             recorder = new_recorder
@@ -413,9 +436,10 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
                            mode=mode, load_nuscenes=load_nuscenes, live_feed=live_feed,
                            start_live_feed=start_live_feed, stop_live_feed=stop_live_feed,
                            start_recording=start_recording, stop_recording=stop_recording,
-                           is_recording=lambda: recorder is not None)
-        run_viewer(viewer, initial.sensor_frames(), builder, model,
-                   write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
+                           is_recording=lambda: recorder is not None, model_selection=model_selection)
+        run_viewer(viewer, initial.sensor_frames(), builder, None,
+                   write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None,
+                   model_selection=model_selection)
 
 
 def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:

@@ -64,6 +64,50 @@ class WebViewerReplayTests(unittest.TestCase):
         with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "BEVFORMER_BACKEND", predict):
             app.main(["--viewer", "--web", "--web-port", "0", "--scene", "scene-0061", "--model", "bevformer"])
 
+    def test_model_selection_reprocesses_same_nuscenes_frame(self):
+        prediction = app.Box3D.from_center([2, 2, 1], [2, 2, 2])
+        serve = HTTPServer.serve_forever
+
+        def interact(server):
+            worker = threading.Thread(target=serve, args=(server, .02))
+            worker.start()
+            url = f"http://127.0.0.1:{server.server_port}/api/"
+
+            def get(path, method="GET"):
+                with urlopen(Request(url + path, method=method), timeout=5) as response:
+                    return json.load(response)
+
+            def select(name):
+                status = get(f"model?name={name}", method="POST")
+                deadline = time.monotonic() + 5
+                while status["loading"] and time.monotonic() < deadline:
+                    time.sleep(.02)
+                    status = get("model")
+                self.assertEqual(status["active"], name)
+                self.assertIsNone(status["error"])
+
+            try:
+                self.assertEqual(get("model")["active"], "none")
+                frame_url = "frame?source=nuscenes&scene=scene-0061&index=1"
+                before = get(frame_url)
+                self.assertEqual(before["boxes"], [])
+                select("bevformer")
+                after = get(frame_url)
+                self.assertEqual(after["frame_id"], before["frame_id"])
+                self.assertEqual(len(after["boxes"]), 1)
+                self.assertTrue(after["occupied"])
+                select("none")
+                cleared = get(frame_url)
+                self.assertEqual(cleared["frame_id"], before["frame_id"])
+                self.assertEqual(cleared["boxes"], [])
+            finally:
+                server.shutdown()
+                worker.join(5)
+
+        with patch.object(HTTPServer, "serve_forever", interact), \
+                patch.object(app, "BEVFORMER_BACKEND", lambda frame: [prediction]):
+            app.main(["--viewer", "--web", "--web-port", "0", "--data-root", str(ROOT)])
+
     def test_web_sources_download_and_confirmed_deletion(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

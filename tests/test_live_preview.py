@@ -95,16 +95,83 @@ class LivePreviewTests(unittest.TestCase):
         with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(2)):
             self.run_preview(check, "--count", "2")
 
-    def test_removed_mock_source_is_rejected(self):
-        def check(get):
-            with self.assertRaises(HTTPError) as response:
-                get("viewer?source=mock")
-            self.assertEqual(response.exception.code, 400)
-            with self.assertRaises(HTTPError) as response:
-                get("live?source=mock", method="POST")
-            self.assertEqual(response.exception.code, 404)
+    def test_model_switch_leaves_live_and_mock_capture_running(self):
+        camera_opens = []
+        load_started = threading.Event()
+        release_load = threading.Event()
 
-        with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
+        async def camera_readings():
+            camera_opens.append(True)
+            async for reading in mock_camera_readings(None):
+                yield reading
+
+        class PredictCar:
+            def predict(self, frame):
+                box = Box3D.from_center([4, 0, 1], [2, 2, 2], label="car")
+                return Scene(frame_id=frame.frame_id, boxes=(box,))
+
+        def load(name):
+            if name == "none":
+                return None
+            if name == "yolo_depth":
+                raise SystemExit("Missing fine-tuned depth weights")
+            load_started.set()
+            if not release_load.wait(5):
+                raise TimeoutError("Test did not release the model load")
+            return PredictCar()
+
+        def wait_api(get, path, condition):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                result = get(path)
+                if condition(result):
+                    return result
+                time.sleep(.02)
+            self.fail(f"{path} did not reach the expected state")
+
+        def select(get, name):
+            get(f"model?name={name}", method="POST")
+            return wait_api(get, "model", lambda status: status["loading"] is None)
+
+        def check(get):
+            self.assertEqual(get("model")["active"], "none")
+            first = self.wait_for(get, lambda frame: frame.get("image"))
+            self.assertEqual(first["boxes"], [])
+            try:
+                get("model?name=yolo_depth_baseline", method="POST")
+                self.assertTrue(load_started.wait(2))
+                self.assertEqual(get("model")["loading"], "yolo_depth_baseline")
+                during_load = self.wait_for(get, lambda frame: frame["sequence"] > first["sequence"])
+                self.assertEqual(during_load["boxes"], [])
+            finally:
+                release_load.set()
+
+            status = wait_api(get, "model", lambda value: value["loading"] is None)
+            self.assertEqual(status["active"], "yolo_depth_baseline")
+            predicted = self.wait_for(get, lambda frame: bool(frame.get("boxes")))
+            self.assertGreater(predicted["sequence"], first["sequence"])
+            missing = select(get, "yolo_depth")
+            self.assertIn("Missing fine-tuned depth weights", missing["error"])
+            self.assertEqual(missing["active"], "yolo_depth_baseline")
+            self.assertEqual(select(get, "none")["active"], "none")
+            self.wait_for(get, lambda frame: frame.get("boxes") == [] and frame["sequence"] > predicted["sequence"])
+            self.assertEqual(len(camera_opens), 1)
+
+            get("live?source=live", method="DELETE")
+            mock = get("viewer?source=mock")
+            self.assertTrue(mock["live"])
+            self.assertFalse(mock["recording_controls"])
+            get("live?source=mock", method="POST")
+            first_mock = wait_api(get, "latest?source=mock", lambda frame: frame.get("image"))
+            self.assertTrue(first_mock["lidar"])
+            self.assertEqual(first_mock["boxes"], [])
+            self.assertEqual(select(get, "yolo_depth_baseline")["active"], "yolo_depth_baseline")
+            predicted_mock = wait_api(get, "latest?source=mock", lambda frame: bool(frame.get("boxes")))
+            self.assertGreater(predicted_mock["sequence"], first_mock["sequence"])
+            self.assertEqual(len(camera_opens), 1)
+
+        with patch("world_model.sensors.live_source.read_camera", camera_readings), \
+                patch.object(app, "select_inference_model", side_effect=load):
             self.run_preview(check)
 
     def test_live_world_output_matches_camera_frame(self):

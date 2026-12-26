@@ -71,7 +71,7 @@ Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) and keep the terminal open
 
 ```sh
 python -m world_model --capture live --model none --count 3   # Terminal check
-python -m world_model --capture live --web --model none       # Live web preview (no recorder)
+python -m world_model --capture live --web --model none       # Live web preview with Record and Stop
 ```
 
 <details>
@@ -176,12 +176,27 @@ Dataset labels go to `Scene.ground_truth_boxes` (`None` if missing/disabled, `()
 
 | `--model` option | Behavior |
 | --- | --- |
-| `ground_truth` *(default)* | Shorthand for `--model none --annotations`. Shows dataset boxes without inference. |
+| `ground_truth` *(desktop default)* | Shorthand for `--model none --annotations`. Shows dataset boxes without inference. |
 | `none` | Skips inference; shows sensors only (labels off by default). |
 | [`yolo_lidar`](world_model/models/yolo_depth.py) | YOLO11n projects LiDAR into each detection's center. Returns sparse measured points. |
 | [`yolo_depth_baseline`](world_model/models/yolo_depth.py) | Pretrained YOLO11n and metric Depth Anything V2 place class-sized boxes from camera images. |
 | [`yolo_depth`](world_model/models/yolo_depth.py) | Same camera-only pipeline with both models fine-tuned on nuScenes. |
 | [`bevformer`](world_model/models/bevformer.py) | Returns rig-frame 3D boxes. Requires `BEVFORMER_BACKEND` in `__main__.py` or passing a model to `main()`. |
+
+In the website, choose a **Model** beside **Source**. The server starts with **None**.
+Its selection is shared across browser tabs and remains active when you change sources.
+The server loads a model in the background while capture continues. A failed load leaves
+the previous model active and shows the error next to the selector.
+
+- **nuScenes** and **Saved recordings** rerun the current frame when the model changes.
+- **Live sensors** use the new model on subsequent frames without reopening the webcam.
+  The live webcam uses estimated calibration, so predicted positions are approximate.
+- **Mock sensors** use synthetic camera, radar, and LiDAR readings with no hardware.
+  The mock camera image is blank. Use a held-out nuScenes scene to see real detections.
+
+The Thor deployment preserves `data/weights/` on the host. Install the weights there
+before selecting a model that needs them. The pretrained depth preset can download its
+depth weights on first use if Thor can reach Hugging Face.
 
 YOLO needs `data/weights/yolo11n.pt`. Git ignores it, so download it once from the
 repository root. Ultralytics creates the folder and saves the file there.

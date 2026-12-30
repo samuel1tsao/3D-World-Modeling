@@ -16,7 +16,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
+import numpy as np
+
 from world_model import __main__ as app
+from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.consumer import ModelConsumer
 from world_model.recording.recorder import NuScenesRecorder, RECORDING_VERSION
@@ -63,6 +66,76 @@ class WebViewerReplayTests(unittest.TestCase):
 
         with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "BEVFORMER_BACKEND", predict):
             app.main(["--viewer", "--web", "--web-port", "0", "--scene", "scene-0061", "--model", "bevformer"])
+
+    def test_model_switch_reprocesses_nuscenes_and_saved_frames(self):
+        serve = HTTPServer.serve_forever
+
+        def detect(image):
+            height, width = image.shape[:2]
+            return [ImageDetection("car", 0.9, (width / 4, height / 4, 3 * width / 4, 3 * height / 4))]
+
+        model = YoloMetricDepth(detect, lambda image: np.full(image.shape[:2], 10.0, dtype=np.float32))
+
+        def interact(server):
+            worker = threading.Thread(target=serve, args=(server, .02))
+            worker.start()
+            url = f"http://127.0.0.1:{server.server_port}/api/"
+
+            def get(path, method="GET"):
+                with urlopen(Request(url + path, method=method), timeout=5) as response:
+                    return json.load(response)
+
+            def select(name):
+                status = get(f"model?name={name}", method="POST")
+                deadline = time.monotonic() + 5
+                while status["loading"] and time.monotonic() < deadline:
+                    time.sleep(.02)
+                    status = get("model")
+                self.assertEqual(status["active"], name)
+                self.assertIsNone(status["error"])
+
+            try:
+                with self.assertRaises(HTTPError) as invalid:
+                    get("model?name=unknown", method="POST")
+                self.assertEqual(invalid.exception.code, 400)
+                with self.assertRaises(HTTPError) as forbidden:
+                    urlopen(Request(url + "model?name=none", method="POST", headers={"Origin": "https://other.example"}))
+                self.assertEqual(forbidden.exception.code, 403)
+                status = get("model")
+                self.assertEqual(status["active"], "none")
+                self.assertCountEqual(status["options"], ("none", "yolo_depth_baseline", "yolo_depth_finetuned", "yolo_lidar"))
+                frame_url = "frame?source=nuscenes&scene=scene-0061&index=1"
+                before = get(frame_url)
+                self.assertEqual(before["boxes"], [])
+                self.assertTrue(before["ground_truth_boxes"])
+                select("yolo_depth_baseline")
+                after = get(frame_url)
+                self.assertEqual(after["frame_id"], before["frame_id"])
+                self.assertEqual(len(after["boxes"]), 1)
+                self.assertTrue(after["occupied"])
+                saved = get("frame?source=replay&index=0")
+                self.assertEqual(len(saved["boxes"]), 1)
+                select("none")
+                replay = get("frame?source=replay&index=0")
+                self.assertEqual(replay["frame_id"], saved["frame_id"])
+                self.assertEqual(replay["boxes"], [])
+                cleared = get(frame_url)
+                self.assertEqual(cleared["frame_id"], before["frame_id"])
+                self.assertEqual(cleared["boxes"], [])
+            finally:
+                server.shutdown()
+                worker.join(5)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(HTTPServer, "serve_forever", interact), \
+                patch("world_model.models.model_selection.load_yolo_metric_depth", return_value=model):
+            output = Path(folder) / "2026_12_23_100001"
+            source = load_nuscenes_dataset(ROOT)
+            recorder = NuScenesRecorder(output, source_dataset=source, source_scene="scene-0061")
+            recorder.write_sensor_frame(read_sensor_frame(source, "scene-0061", 0))
+            recorder.finish()
+            before = file_hashes(Path(folder))
+            app.main(["--viewer", "--web", "--web-port", "0", "--recordings-root", folder])
+            self.assertEqual(file_hashes(Path(folder)), before)
 
     def test_web_sources_download_and_confirmed_deletion(self):
         with tempfile.TemporaryDirectory() as folder:

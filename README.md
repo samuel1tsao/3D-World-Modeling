@@ -202,6 +202,18 @@ main(["--capture", "live", "--count", "1"], model=BEVFormer(inspect_frame))
 
 </details>
 
+### Website model selector
+
+Start the browser viewer with `python -m world_model --viewer --web`. Choose **Model** beside **Source**. The default **None** skips inference. Dataset labels are independent, so ground-truth boxes can still be visible.
+
+| Model | Required inputs |
+| --- | --- |
+| YOLO + Depth Anything (pretrained) | Camera image, YOLO11n weights and pretrained metric depth |
+| YOLO + Depth Anything (fine-tuned) | Camera image and the two nuScenes release weights below |
+| YOLO + LiDAR | Camera image, YOLO11n weights and LiDAR returns. A webcam alone produces no predicted points. |
+
+The server shares the selection across sources and tabs. The current model keeps running while new weights load. If loading fails, the selector shows the error and keeps the previous model. On live sensors the next inference uses the new model without restarting capture or recording. A frame already in progress may finish with the previous model. On nuScenes and saved recordings the browser requests the displayed frame again.
+
 ### Camera-only YOLO with metric depth
 
 The Python loader [load_yolo_metric_depth](world_model/models/yolo_depth.py) combines YOLO detections with Depth Anything V2. The existing `--model yolo_depth` option still uses LiDAR.

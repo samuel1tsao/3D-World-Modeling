@@ -8,6 +8,7 @@ import logging
 import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, aclosing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +23,7 @@ from world_model import Box3D, Camera, PointCloud, Pose, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
 from world_model.models import BEVFormer, ModelInference
 from world_model.models.consumer import ModelConsumer
-from world_model.models.interface import SharedInference
+from world_model.models.model_selection import ModelSelection
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
@@ -327,8 +328,6 @@ def run_viewer(viewer: Viewer, frames: AsyncIterable[SensorFrame], builder: Worl
 def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: ModelInference | None) -> None:
     """Configure stored playback and start the live capture pipeline only on demand."""
     mode = "nuscenes" if args.mode == "viewer" else args.mode
-    if model is not None:
-        model = SharedInference(model)
     nuscenes_scene = args.scene
     initial = ViewerPlayback(None, "", 0)
     if mode == "replay":
@@ -340,7 +339,8 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
     def load_nuscenes():
         return load_nuscenes_dataset(args.data_root, version=args.version)
 
-    with ExitStack() as live_worker:
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-loader") as loader, ExitStack() as live_worker:
+        selection = ModelSelection(loader, WEIGHTS_ROOT, model)
         active_feed: WebPreview | None = None
         recorder: WebcamRecorder | None = None
 
@@ -360,7 +360,7 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
             if active_feed is not None:
                 return
             feed = WebPreview()
-            live_worker.enter_context(capture_worker(feed, live_sensor_frames(args.count), builder, model))
+            live_worker.enter_context(capture_worker(feed, live_sensor_frames(args.count), builder, selection))
             active_feed = feed
 
         def start_recording() -> None:
@@ -373,7 +373,7 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
             live_worker.close()
             feed = WebPreview()
             live_worker.enter_context(capture_worker(
-                feed, live_sensor_frames(), builder, model, new_recorder.write_sensor_frame, drain_on_close=True,
+                feed, live_sensor_frames(), builder, selection, new_recorder.write_sensor_frame, drain_on_close=True,
             ))
             active_feed = feed
             recorder = new_recorder
@@ -399,8 +399,8 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
                            mode=mode, load_nuscenes=load_nuscenes, live_feed=live_feed,
                            start_live_feed=start_live_feed, stop_live_feed=stop_live_feed,
                            start_recording=start_recording, stop_recording=stop_recording,
-                           is_recording=lambda: recorder is not None)
-        run_viewer(viewer, initial.sensor_frames(), builder, model,
+                           is_recording=lambda: recorder is not None, model_selection=selection)
+        run_viewer(viewer, initial.sensor_frames(), builder, selection,
                    write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
 
 

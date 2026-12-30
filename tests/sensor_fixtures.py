@@ -24,7 +24,7 @@ async def mock_sensor_readings(count: int | None = 5) -> AsyncIterator[SensorRea
                                 transform, "mock-v1", np.eye(3) if image else None)
 
 
-async def mock_camera_readings(count: int = 1) -> AsyncIterator[SensorReading]:
+async def mock_camera_readings(count: int | None = 1) -> AsyncIterator[SensorReading]:
     """Simulate the camera input used by the live capture path."""
     async for reading in mock_sensor_readings(count):
         if reading.channel == "camera":

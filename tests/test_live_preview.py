@@ -107,6 +107,85 @@ class LivePreviewTests(unittest.TestCase):
         with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
             self.run_preview(check)
 
+    def test_model_switch_leaves_live_capture_running(self):
+        camera_opens = []
+        load_started = threading.Event()
+        release_load = threading.Event()
+
+        async def camera_readings():
+            camera_opens.append(True)
+            async for reading in mock_camera_readings(None):
+                yield reading
+
+        class PredictCar:
+            def predict(self, frame):
+                box = Box3D.from_center([4, 0, 1], [2, 2, 2], label="car")
+                return Scene(frame_id=frame.frame_id, boxes=(box,))
+
+        def load(name, weights):
+            if name == "none":
+                return None
+            if name == "yolo_depth_finetuned":
+                raise SystemExit("Missing fine-tuned depth weights")
+            load_started.set()
+            if not release_load.wait(5):
+                raise TimeoutError("Test did not release the model load")
+            return PredictCar()
+
+        def wait_for_model(get):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status = get("model")
+                if status["loading"] is None:
+                    return status
+                time.sleep(.02)
+            self.fail("Model load did not finish")
+
+        def select(get, name):
+            get(f"model?name={name}", method="POST")
+            return wait_for_model(get)
+
+        def check(get):
+            self.assertEqual(get("model")["active"], "none")
+            first = self.wait_for(get, lambda frame: frame.get("image"))
+            self.assertEqual(first["boxes"], [])
+            try:
+                get("model?name=yolo_depth_baseline", method="POST")
+                self.assertTrue(load_started.wait(2))
+                self.assertEqual(get("model")["loading"], "yolo_depth_baseline")
+                with self.assertRaises(HTTPError) as busy:
+                    get("model?name=yolo_lidar", method="POST")
+                self.assertEqual(busy.exception.code, 409)
+                during_load = self.wait_for(get, lambda frame: frame["sequence"] > first["sequence"])
+                self.assertEqual(during_load["boxes"], [])
+            finally:
+                release_load.set()
+
+            status = wait_for_model(get)
+            self.assertEqual(status["active"], "yolo_depth_baseline")
+            predicted = self.wait_for(get, lambda frame: bool(frame.get("boxes")))
+            self.assertGreater(predicted["sequence"], first["sequence"])
+            missing = select(get, "yolo_depth_finetuned")
+            self.assertIn("Missing fine-tuned depth weights", missing["error"])
+            self.assertEqual(missing["active"], "yolo_depth_baseline")
+            self.assertEqual(select(get, "none")["active"], "none")
+            self.wait_for(get, lambda frame: frame.get("boxes") == [] and frame["sequence"] > predicted["sequence"])
+            self.assertEqual(len(camera_opens), 1)
+
+            # Starting a recording opens a new stream. Switching models must keep that stream.
+            get("live-recording", method="POST")
+            self.wait_for(get, lambda frame: frame["recording_active"] and frame.get("image"))
+            opens_at_record = len(camera_opens)
+            select(get, "yolo_depth_baseline")
+            self.wait_for(get, lambda frame: frame["recording_active"] and frame.get("boxes"))
+            self.assertEqual(len(camera_opens), opens_at_record)
+            saved = get("live-recording", method="DELETE")["saved_recording"]
+            self.assertEqual(get("viewer?source=replay")["recordings"], [saved])
+
+        with patch("world_model.sensors.live_source.read_camera", camera_readings), \
+                patch("world_model.models.model_selection.load_web_model", side_effect=load):
+            self.run_preview(check, recordings=1)
+
     def test_live_world_output_matches_camera_frame(self):
         class TestModel:
             def predict(self, frame):

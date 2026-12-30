@@ -39,6 +39,11 @@
       <option value="live">Live sensors</option>
     </select>
   </p>
+  <p id="model-controls" hidden>
+    <label for="model">Model</label>
+    <select id="model" disabled></select>
+    <span id="model-status" role="status"></span>
+  </p>
   <p id="scene">Connecting…</p>
   <p id="live-recording-controls" hidden>
     <button id="start-recording" type="button">Record</button>
@@ -312,6 +317,59 @@ async function changeSource(selection) {
     element("recording").disabled = !element("recording").options.length;
   }
 }
+function renderModelStatus(status) {
+  const select = element("model");
+  if (!select.options.length) {
+    select.replaceChildren(...Object.entries(status.options).map(([id, label]) => new Option(label, id)));
+    if (!Object.hasOwn(status.options, status.active)) {
+      const initialModel = new Option("Server-configured model", status.active);
+      initialModel.disabled = true;
+      select.add(initialModel);
+    }
+  }
+  select.value = status.loading ?? status.active;
+  select.dataset.active = status.active;
+  select.disabled = Boolean(status.loading);
+  element("model-controls").hidden = false;
+  element("model-status").textContent = status.loading
+    ? "Loading " + status.options[status.loading] + "…"
+    : status.error ?? "";
+}
+async function waitForModel(status, refresh = false) {
+  const wasLoading = Boolean(status.loading);
+  renderModelStatus(status);
+  while (status.loading) {
+    await new Promise(resolve => setTimeout(resolve, 350));
+    status = await getJSON("/api/model");
+    renderModelStatus(status);
+  }
+  if ((refresh || wasLoading) && !status.error && info && !info.live && info.count) {
+    clearTimeout(timer);
+    await show(current);
+  }
+}
+element("model").onchange = async event => {
+  const select = event.target;
+  const previous = select.dataset.active;
+  select.disabled = true;
+  try {
+    const name = select.value;
+    const status = await getJSON("/api/model?name=" + encodeURIComponent(name), {method: "POST"});
+    await waitForModel(status, true);
+  } catch (error) {
+    select.value = previous;
+    element("model-status").textContent = error.message;
+  } finally {
+    select.disabled = false;
+  }
+};
+async function startModelControls() {
+  try {
+    await waitForModel(await getJSON("/api/model"));
+  } catch (error) {
+    element("model-status").textContent = error.message;
+  }
+}
 element("source").onchange = event => changeSource({source: event.target.value});
 element("nuscenes-scene").onchange = event => changeSource({source: "nuscenes", scene: event.target.value});
 element("recording").onchange = event => changeSource({source: "replay", recording: event.target.value});
@@ -369,6 +427,7 @@ async function startViewer() {
   await activateSource(data);
 }
 startViewer().catch(error => { element("error").textContent = error.message; });
+startModelControls();
 </script>
 </body>
 </html>

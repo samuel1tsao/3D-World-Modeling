@@ -202,6 +202,28 @@ main(["--capture", "live", "--count", "1"], model=BEVFormer(inspect_frame))
 
 </details>
 
+### Camera-only YOLO with metric depth
+
+The Python loader [load_yolo_metric_depth](world_model/models/yolo_depth.py) combines YOLO detections with Depth Anything V2. The existing `--model yolo_depth` option still uses LiDAR.
+
+For the pretrained model, place YOLO11n weights at `data/weights/yolo11n.pt`. The depth loader downloads `depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf` on first use. For the fine-tuned model, extract the [nuScenes release](https://github.com/samuel1tsao/3D-World-Modeling/releases/tag/yolo-depth-nuscenes-v1) into `data/weights/`.
+
+```python
+from pathlib import Path
+from world_model.models.yolo_depth import load_yolo_metric_depth
+
+weights = Path("data/weights")
+model = load_yolo_metric_depth(weights / "yolo11n.pt")
+
+# To use the fine-tuned pair instead, replace the line above with this call.
+# model = load_yolo_metric_depth(
+#     weights / "yolo11n_nuscenes.pt",
+#     weights / "depth_anything_v2_metric_outdoor_small_nuscenes",
+# )
+```
+
+Call `model.predict(frame)` with a calibrated `SensorFrame`. The model uses the median valid depth near each detection's center to place a box in rig coordinates. Box sizes are class averages and headings face forward. An empty scene means no detection produced a usable box.
+
 ### Viewer connection (Matplotlib & Web)
 
 ```mermaid

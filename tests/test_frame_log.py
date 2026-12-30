@@ -2,7 +2,7 @@ import unittest
 
 from world_model.recording.recorder import NuScenesRecorder
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.mock_source import mock_sensor_readings
+from tests.sensor_fixtures import mock_sensor_readings
 
 
 class FrameLogTests(unittest.IsolatedAsyncioTestCase):

@@ -16,7 +16,7 @@ class ViewerInterfaceTests(unittest.TestCase):
              patch("world_model.viewer.matplotlib_viewer.plt.show") as show, \
              patch("world_model.viewer.web_viewer.HTTPServer") as http_server:
             desktop: Viewer = MatplotlibViewer(playback, 2, start_frame=0, max_range_m=45, fps=2)
-            web: Viewer = WebViewer(None, "mock", port=0, max_range_m=45, fps=2)
+            web: Viewer = WebViewer(None, "live", port=0, max_range_m=45, fps=2)
             scene_viewer.assert_not_called()
             http_server.assert_not_called()
             desktop.run()

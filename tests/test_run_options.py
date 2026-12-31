@@ -58,15 +58,9 @@ class StartupTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, setting):
                     app.main()
 
-    def test_main_chooses_matplotlib_viewer(self):
-        with patch.object(app, "load_nuscenes_dataset") as load, \
-                patch.object(app, "scene_frame_count", return_value=4), \
-                patch.object(app, "MatplotlibViewer") as viewer:
-            with patch.object(config, "STARTUP", "matplotlib"):
-                app.main()
-
-        playback, count = viewer.call_args.args
-        self.assertIs(playback.dataset, load.return_value)
-        self.assertEqual(count, 4)
-        self.assertEqual(viewer.call_args.kwargs["start_frame"], config.START_FRAME)
-        viewer.return_value.run.assert_called_once_with()
+    def test_removed_startup_modes_fail_before_opening_the_website(self):
+        for mode in ("matplotlib", "synthetic"):
+            with self.subTest(mode=mode), patch.object(config, "STARTUP", mode), patch.object(app, "WebViewer") as viewer:
+                with self.assertRaisesRegex(ValueError, "Unknown STARTUP"):
+                    app.main()
+                viewer.assert_not_called()

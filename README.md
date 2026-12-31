@@ -192,26 +192,28 @@ model = load_yolo_metric_depth(weights / "yolo11n.pt")
 
 Call `model.predict(frame)` with a calibrated `SensorFrame`. The model uses the median valid depth near each detection's center to place a box in rig coordinates. Box sizes are class averages and headings face forward. An empty scene means no detection produced a usable box.
 
-### Viewer connection (Matplotlib & Web)
+### Website and stored frame requests
 
 ```mermaid
 sequenceDiagram
     participant App as main
-    participant UI as WebViewer or MatplotlibViewer
+    participant UI as WebViewer
+    participant Browser
     participant Replay as ViewerPlayback
     participant Capture as run_capture
 
     App->>Capture: Start background worker
     App->>UI: Run on main thread
+    Browser->>UI: Select frame 12
     UI->>Replay: Request frame 12
     Replay->>Capture: Yield SensorFrame 12
     Capture->>UI: receive_scene(Scene 12, SensorFrame 12, elapsed)
-    UI->>UI: Render matching result
-    UI-->>App: Return on close
+    UI-->>Browser: Return matching image and scene
+    UI-->>App: Return on server shutdown
     App->>Capture: Cancel reads & join worker
 ```
 
-- Both [MatplotlibViewer](world_model/viewer/matplotlib_viewer.py) and [WebViewer](world_model/viewer/web_viewer.py) implement [Viewer](world_model/viewer/viewer_interface.py). A finite source or error calls `finish` so the browser shows stream status and the last result.
+- [WebViewer](world_model/viewer/web_viewer.py) serves the website. [ViewerPlayback](world_model/viewer/playback.py) matches each loaded frame to its request so a late result cannot replace a newer one. A finite source or error calls `finish` so the browser shows stream status and the last result.
 - **Timing (monotonic server clock):** *Processing* measures worker dispatch + inference + world building. *Result age at server* measures time since the result reached `WebViewer`. Acquisition, queue wait, transfer, and browser rendering are excluded.
 - **Web live preview:** [WebPreview](world_model/viewer/web_preview.py) keeps only the latest complete pair, polls at `FPS` (default 2 Hz), and skips unchanged frames.
 - In **Live sensors**, select **Record**, then **Stop** to finish the run. The preview briefly reconnects at each transition. The recorder drains its queue before the clip appears under **Saved recordings**.
@@ -258,4 +260,6 @@ Edit [world_model/config.py](world_model/config.py) and restart for persistent c
 
 `WEB_SOURCE` sets the initial source (`replay`, `nuscenes` or `live`). `NUSCENES_SCENE` and `START_FRAME` set the initial scene and zero-based frame. The browser controls subsequent changes.
 
-For existing IDE workflows, `STARTUP` also accepts `matplotlib` (nuScenes), `synthetic`, `capture_nuscenes` and `capture_live`. Set `CAPTURE_COUNT` to bound headless capture. Headless webcam recording requires `RECORD_LIVE = True` and a positive frame count. Return `STARTUP` to `web` to browse completed runs.
+The website is the only interactive viewer. If you used `matplotlib` or `synthetic`, set `STARTUP` to `web`. The exploration notebooks still use Matplotlib for plots.
+
+For headless capture, `STARTUP` accepts `capture_nuscenes` and `capture_live`. Set `CAPTURE_COUNT` to bound headless capture. Headless webcam recording requires `RECORD_LIVE = True` and a positive frame count. Return `STARTUP` to `web` to browse completed runs.

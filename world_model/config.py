@@ -24,6 +24,6 @@ START_FRAME = 0
 RECORDER_CAPACITY = 100
 
 # Existing offline IDE workflows. Website controls do not use these capture limits.
-STARTUP = "web"  # web, matplotlib, synthetic, capture_nuscenes or capture_live
+STARTUP = "web"  # web, capture_nuscenes or capture_live
 CAPTURE_COUNT: int | None = None
 RECORD_LIVE = False  # Requires a finite CAPTURE_COUNT.

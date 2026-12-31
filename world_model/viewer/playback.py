@@ -2,24 +2,20 @@
 import asyncio
 import queue
 from collections.abc import AsyncIterator, Callable
-from dataclasses import replace
 from itertools import count
 
-from world_model import Scene
 from world_model.adapters import SensorFrame, read_sensor_frame
 from world_model.adapters.sensor_frames import resolve_scene
 
 
 class ViewerPlayback:
-    """Provide requested dataset frames and receive their processed scenes."""
+    """Load requested frames and match them to the browser request that selected them."""
 
     def __init__(self, dataset, scene, total_frames):
         self.dataset = dataset
         self.scene = scene
         self.total_frames = total_frames
         self.requests = queue.Queue(maxsize=1)
-        self.results = queue.SimpleQueue()
-        self.frame_indices = {}
         self.closed = False
         self._request_ids = count(1)
         self._loaded_request: tuple[SensorFrame, int] | None = None
@@ -68,20 +64,8 @@ class ViewerPlayback:
                     raise
                 report_error(request_id, error)
                 continue
-            self.frame_indices[frame.frame_id] = index
             self._loaded_request = (frame, request_id)
             yield frame
-
-    def receive_scene(self, scene: Scene, processing_ms: float | None = None) -> None:
-        index = self.frame_indices[scene.frame_id]
-        title = f"{self.scene}  |  frame {index + 1}/{self.total_frames}  ({scene.frame_id[:8]})"
-        if processing_ms is not None:
-            title += f"  |  Processing {processing_ms:.1f} ms"
-        self.results.put((index, replace(scene, title=title), None))
-
-    def report_error(self, error):
-        self.closed = True
-        self.results.put((None, None, str(error)))
 
     def close(self):
         self.closed = True

@@ -16,10 +16,8 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import matplotlib.pyplot as plt
-
-from world_model import Box3D, Camera, PointCloud, Pose, Scene, config
-from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
+from world_model import Scene, config
+from world_model.adapters import SensorFrame, load_nuscenes_dataset
 from world_model.models import ModelInference
 from world_model.models.consumer import ModelConsumer
 from world_model.models.model_selection import ModelSelection
@@ -29,8 +27,6 @@ from world_model.recording.consumer import write_sensor_frames
 from world_model.recording.frame_log import log_sensor_frame
 from world_model.recording.recorder import NuScenesRecorder
 from world_model.recording.webcam_recorder import WebcamRecorder
-from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
-from world_model.rendering.matplotlib import MatplotlibDrawingBackend
 from world_model.sensors import live_source
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
@@ -38,27 +34,8 @@ from world_model.sensors.sensor_reading import SensorReading
 from world_model.viewer import ViewerPlayback
 from world_model.viewer.web_viewer import WebViewer
 from world_model.viewer.viewer_interface import SceneReceiver, Viewer
-from world_model.viewer.matplotlib_viewer import MatplotlibViewer
 from world_model.viewer.web_preview import WebPreview
 from world_model.world.builder import WorldBuilder
-
-
-def run_synthetic_demo() -> None:
-    """Display a minimal synthetic scene without requiring nuScenes data."""
-    scene = Scene(
-        boxes=(Box3D.from_center([8, 0, 1], [4, 2, 2], label="Vehicle"),),
-        points=(PointCloud([[6, 0, 0], [8, 1, 0.5], [9, -1, 0.8]], label="Sensor returns"),),
-        cameras=(Camera(Pose([0, 0, 1.7], [1, 0, 0]), label="Front camera"),),
-        title="Synthetic sensor scene",
-    )
-    draw_scene(
-        scene,
-        MatplotlibDrawingBackend(),
-        pov=Pose([10, -18, 8], [-4, 18, -6]),
-        box_styles={"Vehicle": BoxStyle(color="#9141a1")},
-        point_styles={"Sensor returns": PointStyle(color="#477663", size=24)},
-    )
-    plt.show()
 
 
 async def run_capture(
@@ -214,8 +191,8 @@ def capture_worker(
 
 
 def run_viewer(viewer: Viewer, frames: AsyncIterable[SensorFrame], builder: WorldBuilder,
-               model: ModelInference | None, write_sensor_frame: Callable[[SensorFrame], None] | None = None) -> None:
-    with capture_worker(viewer, frames, builder, model, write_sensor_frame):
+               model: ModelInference | None) -> None:
+    with capture_worker(viewer, frames, builder, model):
         viewer.run()
 
 
@@ -297,33 +274,22 @@ def main(*, model: ModelInference | None = None) -> None:
                  config.STARTUP, config.NUSCENES_ROOT, config.NUSCENES_VERSION,
                  config.RECORDINGS_ROOT, config.WEIGHTS_ROOT)
     builder = WorldBuilder(grid_range_m=config.GRID_RANGE_M, cell_size_m=config.CELL_SIZE_M)
-    if config.STARTUP == "synthetic":
-        run_synthetic_demo()
-        return
     if config.STARTUP in ("capture_live", "capture_nuscenes"):
         if config.CAPTURE_COUNT is not None and config.CAPTURE_COUNT < 1:
             raise ValueError("CAPTURE_COUNT must be positive")
         asyncio.run(run_capture_without_viewer(builder=builder, model=model))
         return
 
+    if config.STARTUP != "web":
+        raise ValueError(f"Unknown STARTUP: {config.STARTUP!r}. Choose web, capture_live or capture_nuscenes.")
     if config.LIDAR_STRIDE < 1 or config.FPS <= 0:
         raise ValueError("LIDAR_STRIDE and FPS must be positive")
+    if not 0 <= config.WEB_PORT <= 65535:
+        raise ValueError("WEB_PORT (WORLD_MODEL_PORT) must be between 0 and 65535")
+    if config.WEB_SOURCE not in ("replay", "nuscenes", "live"):
+        raise ValueError("WEB_SOURCE must be replay, nuscenes or live")
     builder = replace(builder, max_range_m=config.MAX_RANGE_M, lidar_stride=config.LIDAR_STRIDE)
-    if config.STARTUP == "web":
-        if not 0 <= config.WEB_PORT <= 65535:
-            raise ValueError("WEB_PORT (WORLD_MODEL_PORT) must be between 0 and 65535")
-        if config.WEB_SOURCE not in ("replay", "nuscenes", "live"):
-            raise ValueError("WEB_SOURCE must be replay, nuscenes or live")
-        run_web_viewer(builder, model)
-        return
-    if config.STARTUP != "matplotlib":
-        raise ValueError(f"Unknown STARTUP: {config.STARTUP!r}")
-    dataset = load_nuscenes_dataset(config.NUSCENES_ROOT, version=config.NUSCENES_VERSION)
-    scene = config.NUSCENES_SCENE
-    playback = ViewerPlayback(dataset, scene, scene_frame_count(dataset, scene))
-    viewer = MatplotlibViewer(playback, playback.total_frames, start_frame=config.START_FRAME,
-                              max_range_m=builder.max_range_m, fps=config.FPS)
-    run_viewer(viewer, playback.sensor_frames(), builder, model, write_sensor_frame=log_sensor_frame)
+    run_web_viewer(builder, model)
 
 
 if __name__ == "__main__":

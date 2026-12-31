@@ -30,8 +30,8 @@
   hardware. Replay is read-only and must never create a recording.
 - Keep recording independent of visualization and inference. Capture must
   work without a viewer.
-- Treat live and replay as data source modes. Web and Matplotlib are viewer
-  implementations. Keep these choices separate in code and documentation.
+- Treat live and replay as data source modes. The website is the only
+  interactive viewer. Keep headless capture independent of it.
 
 ## Development workflow
 

@@ -18,7 +18,7 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from world_model import __main__ as app
+from world_model import Box3D, __main__ as app
 from world_model.models import BEVFormer
 from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
@@ -40,7 +40,7 @@ def file_hashes(root):
 @unittest.skipUnless((ROOT / "v1.0-mini" / "sample.json").is_file(), "nuScenes mini unavailable")
 class WebViewerReplayTests(unittest.TestCase):
     def test_nuscenes_labels_and_predictions_share_a_frame_but_only_predictions_fill_grid(self):
-        prediction = app.Box3D.from_center([2, 2, 1], [2, 2, 2])
+        prediction = Box3D.from_center([2, 2, 1], [2, 2, 2])
         inputs = []
 
         def predict(frame):
@@ -157,7 +157,7 @@ class WebViewerReplayTests(unittest.TestCase):
             before = file_hashes(output)
             older_before = file_hashes(older)
             dataset = load_nuscenes_dataset(output, RECORDING_VERSION)
-            # Compare against the scene delivered to Matplotlib with inference disabled.
+            # Compare the browser response with the model consumer output when inference is disabled.
             sensor_frame = read_sensor_frame(dataset, "scene-0061", 1)
             first_us = read_sensor_frame(dataset, "scene-0061", 0).reference_timestamp_us
             last_us = read_sensor_frame(dataset, "scene-0061", 2).reference_timestamp_us

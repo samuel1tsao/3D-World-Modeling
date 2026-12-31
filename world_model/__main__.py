@@ -1,13 +1,12 @@
-"""Inspect a nuScenes recording frame by frame in the 3D world model."""
+"""Start the website from an IDE or with python -m world_model."""
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import logging
 import sys
 import threading
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, aclosing, contextmanager
 from dataclasses import replace
@@ -19,16 +18,16 @@ if not __package__:
 
 import matplotlib.pyplot as plt
 
-from world_model import Box3D, Camera, PointCloud, Pose, Scene
+from world_model import Box3D, Camera, PointCloud, Pose, Scene, config
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
-from world_model.models import BEVFormer, ModelInference
+from world_model.models import ModelInference
 from world_model.models.consumer import ModelConsumer
 from world_model.models.model_selection import ModelSelection
 from world_model.pipeline.publisher import publish_sensor_frames
 from world_model.pipeline.pubsub import FrameBus
 from world_model.recording.consumer import write_sensor_frames
 from world_model.recording.frame_log import log_sensor_frame
-from world_model.recording.recorder import RECORDING_VERSION, NuScenesRecorder, completed_recordings, latest_recording
+from world_model.recording.recorder import NuScenesRecorder
 from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.rendering import BoxStyle, CameraStyle, PointStyle, draw_scene
 from world_model.rendering.matplotlib import MatplotlibDrawingBackend
@@ -42,36 +41,6 @@ from world_model.viewer.viewer_interface import SceneReceiver, Viewer
 from world_model.viewer.matplotlib_viewer import MatplotlibViewer
 from world_model.viewer.web_preview import WebPreview
 from world_model.world.builder import WorldBuilder
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
-# Run defaults. Command-line options override these for one run.
-DEFAULT_MODE = "viewer"  # "viewer" opens nuScenes. "nuscenes" records. "replay" opens a saved run.
-CAPTURE_SOURCES = ("nuscenes", "live")
-
-# nuScenes input
-DEFAULT_DATA_ROOT = PROJECT_ROOT / "data" / "nuscenes"
-DEFAULT_VERSION = "v1.0-mini"
-DEFAULT_SCENE = "scene-0061"  # Scene name or token
-
-# Model inference and world building
-DEFAULT_MODEL = "ground_truth"  # Annotation-only preset. Other options: "none", "yolo_depth", "bevformer".
-DEFAULT_BUILDER = WorldBuilder(grid_range_m=50.0, cell_size_m=0.25)
-BEVFORMER_BACKEND: Callable[[SensorFrame], Iterable[Box3D]] | None = None
-WEIGHTS_ROOT = PROJECT_ROOT / "data" / "weights"
-
-# Viewer
-DEFAULT_START_FRAME = 0  # Zero-based keyframe index
-DEFAULT_MAX_RANGE_M = 45.0  # 0 disables cropping
-DEFAULT_LIDAR_STRIDE = 4  # Keep every Nth point
-DEFAULT_FPS = 2.0
-
-# Capture
-DEFAULT_COUNT: int | None = None  # None captures continuously in live mode or reads the whole nuScenes scene.
-RECORDING_ROOT = PROJECT_ROOT / "recorder"
-DEFAULT_RECORD_TO: Path | None = None  # None creates a timestamped folder for nuScenes.
-DEFAULT_REPLAY_FROM = RECORDING_ROOT  # Latest completed recording, or append / "YYYY_MM_DD_HHMMSS" to pin one.
-DEFAULT_RECORDER_CAPACITY = 100  # Queued frames, also used by the viewer
 
 
 def run_synthetic_demo() -> None:
@@ -92,89 +61,15 @@ def run_synthetic_demo() -> None:
     plt.show()
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    latest_replay = object()
-    parser = argparse.ArgumentParser(
-        description=f"Run the 3D world model or capture sensor frames (default mode: {DEFAULT_MODE}).",
-    )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--viewer", dest="mode", action="store_const", const="viewer", help="Explore nuScenes")
-    mode.add_argument("--replay", nargs="?", type=Path, metavar="FOLDER", const=latest_replay,
-                      help="View a recording folder (omit FOLDER for the latest completed capture)")
-    mode.add_argument("--list-scenes", dest="mode", action="store_const", const="list-scenes",
-                      help="List available scenes in the dataset and exit")
-    mode.add_argument("--synthetic", dest="mode", action="store_const", const="synthetic",
-                      help="Show the simple synthetic scene instead of nuScenes")
-    mode.add_argument("--capture", dest="mode", choices=CAPTURE_SOURCES,
-                      help="Run the background recorder and world processor")
-    parser.set_defaults(mode=DEFAULT_MODE)
-
-    parser.add_argument("--scene", default=DEFAULT_SCENE, help="nuScenes scene name or token (default: %(default)s)")
-    parser.add_argument("--frame", type=int, default=DEFAULT_START_FRAME, help="Starting keyframe index (default: %(default)s)")
-    parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Path to nuScenes dataset root")
-    parser.add_argument("--version", default=DEFAULT_VERSION, help="nuScenes dataset version (default: %(default)s)")
-    parser.add_argument("--model", choices=("ground_truth", "yolo_depth", "bevformer", "none"),
-                        default=DEFAULT_MODEL, help="Model or annotation-only preset (default: %(default)s)")
-    parser.add_argument("--annotations", action=argparse.BooleanOptionalAction,
-                        help="Show dataset labels independently of inference (default: on except for --model none)")
-    parser.add_argument("--max-range", type=float, default=DEFAULT_MAX_RANGE_M,
-                        help="Horizontal crop radius in meters (0 = no crop, default: %(default)s)")
-    parser.add_argument("--lidar-stride", type=int, default=DEFAULT_LIDAR_STRIDE,
-                        help="Keep every Nth LiDAR point (default: %(default)s)")
-    parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Playback frames per second (default: %(default)s)")
-    parser.add_argument("--web", action="store_true", help="Serve replay or live preview in a browser")
-    parser.add_argument("--web-port", type=int, default=8765, help="Local browser port (default: %(default)s)")
-    parser.add_argument("--recordings-root", type=Path, default=None, help="Folder containing completed recordings")
-    parser.add_argument("--record", action="store_true", help="Save terminal live capture to the recordings root")
-    parser.add_argument("--record-to", type=Path, help="New directory for a nuScenes capture")
-    parser.add_argument("--count", type=int, help="Maximum number of frames in a capture")
-    args = parser.parse_args(argv)
-    if args.annotations is None:
-        args.annotations = args.model != "none"
-    # Preserve the original annotation-only command without creating a model.
-    if args.model == "ground_truth":
-        args.model = "none"
-    replay_default = args.recordings_root or DEFAULT_REPLAY_FROM
-    args.recordings_root = args.recordings_root or RECORDING_ROOT
-    if args.replay is not None:
-        args.mode = "replay"
-        if args.replay is latest_replay:
-            args.replay = args.recordings_root
-    elif args.mode == "replay":
-        args.replay = replay_default
-    elif args.mode in CAPTURE_SOURCES:
-        if args.record_to is None:
-            args.record_to = DEFAULT_RECORD_TO
-        if args.count is None:
-            args.count = DEFAULT_COUNT
-    elif args.mode not in ("viewer", "synthetic", "list-scenes"):
-        parser.error(f"Unknown DEFAULT_MODE: {args.mode!r}")
-    return args
-
-
-def select_inference_model(name: str) -> ModelInference | None:
-    """Select the inference implementation and load any required weights once."""
-    if name == "none":
-        return None
-    if name == "yolo_depth":
-        from world_model.models.yolo_depth import load_yolo_depth
-        return load_yolo_depth(WEIGHTS_ROOT)
-    if name == "bevformer":
-        if BEVFORMER_BACKEND is None:
-            raise SystemExit("Set BEVFORMER_BACKEND to a calibrated rig-box predictor in __main__.py.")
-        return BEVFormer(BEVFORMER_BACKEND)
-    raise SystemExit(f"Unknown model: {name}")
-
-
 async def run_capture(
     sensor_frames: AsyncIterable[SensorFrame],
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
     handle_scene: Callable[[Scene], None] | None = None,
     *,
     viewer: SceneReceiver | None = None,
-    recorder_capacity: int = DEFAULT_RECORDER_CAPACITY,
+    recorder_capacity: int = config.RECORDER_CAPACITY,
     stop_capture: asyncio.Event | None = None,
-    builder: WorldBuilder = DEFAULT_BUILDER,
+    builder: WorldBuilder = WorldBuilder(),
     model: ModelInference | None = None,
 ) -> int:
     """Publish once. Only subscribe a recorder when the caller supplies a writer."""
@@ -248,37 +143,36 @@ async def live_sensor_frames(count: int | None = None) -> AsyncGenerator[SensorF
         await camera_readings.aclose()
 
 
-async def run_capture_command(args: argparse.Namespace, *, builder: WorldBuilder, model: ModelInference | None) -> None:
+async def run_capture_without_viewer(*, builder: WorldBuilder, model: ModelInference | None) -> None:
     """Connect the selected source to the capture consumers."""
     def handle_scene(scene: Scene) -> None:
         grid = scene.occupancy_grid
         print("World updated", scene.frame_id, "occupied cells", grid.occupied.sum() if grid else "unavailable")
 
-    if args.mode != "nuscenes":
-        if args.record_to is not None:
-            raise SystemExit("Use --record with --recordings-root for live recordings")
-        webcam_recorder = WebcamRecorder(args.recordings_root) if args.record else None
+    if config.STARTUP == "capture_live":
+        if config.RECORD_LIVE and config.CAPTURE_COUNT is None:
+            raise ValueError("RECORD_LIVE requires a finite CAPTURE_COUNT")
+        webcam_recorder = WebcamRecorder(config.RECORDINGS_ROOT) if config.RECORD_LIVE else None
         write_frame = log_sensor_frame
         if webcam_recorder is not None:
             print("Recording webcam to", webcam_recorder.output, flush=True)
             write_frame = webcam_recorder.write_sensor_frame
-        await run_capture(live_sensor_frames(args.count), write_frame, handle_scene, model=model, builder=builder)
+        await run_capture(live_sensor_frames(config.CAPTURE_COUNT), write_frame, handle_scene, model=model, builder=builder)
         if webcam_recorder is not None:
             await asyncio.to_thread(webcam_recorder.finish)
-            print(f'Replay with python -m world_model --replay "{webcam_recorder.output}"')
+            print(f'Saved {webcam_recorder.output}')
         return
 
-    dataset = load_nuscenes_dataset(args.data_root, version=args.version)
-    frames = read_nuscenes_frames(dataset, args.scene, args.count)
-    recorder = NuScenesRecorder(args.record_to, source_dataset=dataset, source_scene=args.scene,
-                                recording_root=args.recordings_root)
+    dataset = load_nuscenes_dataset(config.NUSCENES_ROOT, version=config.NUSCENES_VERSION)
+    frames = read_nuscenes_frames(dataset, config.NUSCENES_SCENE, config.CAPTURE_COUNT)
+    recorder = NuScenesRecorder(source_dataset=dataset, source_scene=config.NUSCENES_SCENE,
+                                recording_root=config.RECORDINGS_ROOT)
     if recorder.output is not None:
-        print("Recording", args.scene, "to", recorder.output, flush=True)
+        print("Recording", config.NUSCENES_SCENE, "to", recorder.output, flush=True)
     skipped = await run_capture(frames, recorder.write_sensor_frame, handle_scene, model=model, builder=builder)
     await asyncio.to_thread(recorder.finish)
     if recorder.output is not None:
         print("Recorded", len(recorder.samples), "frames in", recorder.output)
-        print(f'Replay with python -m world_model --replay "{recorder.output}"')
     print("Skipped world updates", skipped)
 
 
@@ -325,22 +219,15 @@ def run_viewer(viewer: Viewer, frames: AsyncIterable[SensorFrame], builder: Worl
         viewer.run()
 
 
-def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: ModelInference | None) -> None:
+def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
     """Configure stored playback and start the live capture pipeline only on demand."""
-    mode = "nuscenes" if args.mode == "viewer" else args.mode
-    nuscenes_scene = args.scene
     initial = ViewerPlayback(None, "", 0)
-    if mode == "replay":
-        uses_library = args.replay.resolve() == args.recordings_root.resolve()
-        if not uses_library or completed_recordings(args.recordings_root):
-            dataset = open_dataset(args)
-            initial = ViewerPlayback(dataset, args.scene, scene_frame_count(dataset, args.scene))
 
     def load_nuscenes():
-        return load_nuscenes_dataset(args.data_root, version=args.version)
+        return load_nuscenes_dataset(config.NUSCENES_ROOT, version=config.NUSCENES_VERSION)
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-loader") as loader, ExitStack() as live_worker:
-        selection = ModelSelection(loader, WEIGHTS_ROOT, model)
+        selection = ModelSelection(loader, config.WEIGHTS_ROOT, model)
         active_feed: WebPreview | None = None
         recorder: WebcamRecorder | None = None
 
@@ -360,7 +247,7 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
             if active_feed is not None:
                 return
             feed = WebPreview()
-            live_worker.enter_context(capture_worker(feed, live_sensor_frames(args.count), builder, selection))
+            live_worker.enter_context(capture_worker(feed, live_sensor_frames(), builder, selection))
             active_feed = feed
 
         def start_recording() -> None:
@@ -369,7 +256,7 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
                 raise ValueError("A recording is already active")
             if active_feed is None or active_feed.snapshot().ended:
                 raise ValueError("Start the live camera before recording")
-            new_recorder = WebcamRecorder(args.recordings_root)
+            new_recorder = WebcamRecorder(config.RECORDINGS_ROOT)
             live_worker.close()
             feed = WebPreview()
             live_worker.enter_context(capture_worker(
@@ -394,87 +281,52 @@ def run_web_viewer(args: argparse.Namespace, builder: WorldBuilder, model: Model
                 active_feed = None
                 start_live_feed("live")
 
-        viewer = WebViewer(initial, nuscenes_scene, start_frame=args.frame, port=args.web_port,
-                           max_range_m=builder.max_range_m, fps=args.fps, recordings_root=args.recordings_root,
-                           mode=mode, load_nuscenes=load_nuscenes, live_feed=live_feed,
+        viewer = WebViewer(initial, config.NUSCENES_SCENE, start_frame=config.START_FRAME, port=config.WEB_PORT,
+                           max_range_m=builder.max_range_m, fps=config.FPS, recordings_root=config.RECORDINGS_ROOT,
+                           mode=config.WEB_SOURCE, load_nuscenes=load_nuscenes, live_feed=live_feed,
                            start_live_feed=start_live_feed, stop_live_feed=stop_live_feed,
                            start_recording=start_recording, stop_recording=stop_recording,
                            is_recording=lambda: recorder is not None, model_selection=selection)
-        run_viewer(viewer, initial.sensor_frames(), builder, selection,
-                   write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
+        run_viewer(viewer, initial.sensor_frames(), builder, selection)
 
 
-def main(argv: list[str] | None = None, *, model: ModelInference | None = None) -> None:
-    args = parse_args(argv)
+def main(*, model: ModelInference | None = None) -> None:
+    """Start the configured application. Sensor and model selection happen in the browser."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if args.web and args.mode not in ("replay", "live", "viewer"):
-        raise SystemExit("--web requires --viewer, --replay or --capture live")
-    if args.web and not 0 <= args.web_port <= 65535:
-        raise SystemExit("--web-port must be between 0 and 65535")
-    if args.count is not None and args.count < 1:
-        raise ValueError("--count must be positive")
-    if args.record and (args.mode != "live" or args.web or args.count is None):
-        raise SystemExit("--record requires terminal --capture live with a finite --count")
-    if args.record_to is not None and args.mode not in CAPTURE_SOURCES:
-        raise ValueError("--record-to requires --capture")
-    if args.mode not in ("synthetic", "list-scenes"):
-        if model is None:
-            model = select_inference_model(args.model)
-        print("Mode", args.mode, "model", type(model).__name__ if model else "none",
-              "annotations", "if available" if args.annotations else "off", flush=True)
-        if args.mode in ("viewer", "nuscenes"):
-            print("Input", args.data_root, args.version, args.scene, flush=True)
-    builder = replace(DEFAULT_BUILDER, include_annotations=args.annotations)
-    if (args.web or args.mode in ("viewer", "replay")) and args.lidar_stride < 1:
-        raise ValueError("LiDAR stride must be positive")
-    if args.mode in CAPTURE_SOURCES and not args.web:
-        try:
-            asyncio.run(run_capture_command(args, builder=builder, model=model))
-        except OSError as exc:
-            raise SystemExit(str(exc)) from exc
-        return
-    if args.mode == "synthetic":
+    logging.info("Startup %s | nuScenes %s (%s) | Recordings %s | Weights %s",
+                 config.STARTUP, config.NUSCENES_ROOT, config.NUSCENES_VERSION,
+                 config.RECORDINGS_ROOT, config.WEIGHTS_ROOT)
+    builder = WorldBuilder(grid_range_m=config.GRID_RANGE_M, cell_size_m=config.CELL_SIZE_M)
+    if config.STARTUP == "synthetic":
         run_synthetic_demo()
         return
-
-    max_range_m = None if args.max_range <= 0 else args.max_range
-    builder = replace(builder, max_range_m=max_range_m, lidar_stride=args.lidar_stride)
-    if args.web:
-        if args.record_to is not None:
-            raise SystemExit("Live web preview cannot write recordings")
-        run_web_viewer(args, builder, model)
+    if config.STARTUP in ("capture_live", "capture_nuscenes"):
+        if config.CAPTURE_COUNT is not None and config.CAPTURE_COUNT < 1:
+            raise ValueError("CAPTURE_COUNT must be positive")
+        asyncio.run(run_capture_without_viewer(builder=builder, model=model))
         return
-    dataset = open_dataset(args)
-    if args.mode == "list-scenes":
-        for record in dataset.scene:
-            print(f"{record['name']}  ({record['nbr_samples']} frames)  -  {record['description']}")
+
+    if config.LIDAR_STRIDE < 1 or config.FPS <= 0:
+        raise ValueError("LIDAR_STRIDE and FPS must be positive")
+    builder = replace(builder, max_range_m=config.MAX_RANGE_M, lidar_stride=config.LIDAR_STRIDE)
+    if config.STARTUP == "web":
+        if not 0 <= config.WEB_PORT <= 65535:
+            raise ValueError("WEB_PORT (WORLD_MODEL_PORT) must be between 0 and 65535")
+        if config.WEB_SOURCE not in ("replay", "nuscenes", "live"):
+            raise ValueError("WEB_SOURCE must be replay, nuscenes or live")
+        run_web_viewer(builder, model)
         return
-    playback = ViewerPlayback(dataset, args.scene, scene_frame_count(dataset, args.scene))
-    frames = playback.sensor_frames()
-    viewer = MatplotlibViewer(playback, playback.total_frames, start_frame=args.frame,
-                              max_range_m=max_range_m, fps=args.fps)
-    # Keep the existing terminal frame summaries during dataset exploration.
-    run_viewer(viewer, frames, builder, model, write_sensor_frame=log_sensor_frame if args.mode == "viewer" else None)
-
-
-def open_dataset(args: argparse.Namespace):
-    """Resolve the selected dataset and the single scene stored in a recording."""
-    if args.mode == "replay":
-        try:
-            folder = args.replay.resolve()
-            if folder == args.recordings_root.resolve():
-                folder = latest_recording(folder)
-            dataset = load_nuscenes_dataset(folder, version=RECORDING_VERSION)
-        except FileNotFoundError as exc:
-            raise SystemExit(str(exc)) from exc
-        if len(dataset.scene) != 1:
-            raise SystemExit(f"Expected a single recorded scene in {folder}")
-        args.scene = dataset.scene[0]["name"]
-        print("Replaying", args.scene, "from", folder, "(recording disabled)", flush=True)
-    else:
-        dataset = load_nuscenes_dataset(args.data_root, version=args.version)
-    return dataset
+    if config.STARTUP != "matplotlib":
+        raise ValueError(f"Unknown STARTUP: {config.STARTUP!r}")
+    dataset = load_nuscenes_dataset(config.NUSCENES_ROOT, version=config.NUSCENES_VERSION)
+    scene = config.NUSCENES_SCENE
+    playback = ViewerPlayback(dataset, scene, scene_frame_count(dataset, scene))
+    viewer = MatplotlibViewer(playback, playback.total_frames, start_frame=config.START_FRAME,
+                              max_range_m=builder.max_range_m, fps=config.FPS)
+    run_viewer(viewer, playback.sensor_frames(), builder, model, write_sensor_frame=log_sensor_frame)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        raise SystemExit("Run without arguments. Use world_model/config.py and the website controls.")
     main()

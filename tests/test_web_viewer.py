@@ -19,6 +19,7 @@ from zipfile import ZipFile
 import numpy as np
 
 from world_model import __main__ as app
+from world_model.models import BEVFormer
 from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.consumer import ModelConsumer
@@ -64,8 +65,8 @@ class WebViewerReplayTests(unittest.TestCase):
             # A single 2 m square prediction at 0.25 m resolution.
             self.assertEqual(len(result["occupied"]), 64)
 
-        with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "BEVFORMER_BACKEND", predict):
-            app.main(["--viewer", "--web", "--web-port", "0", "--scene", "scene-0061", "--model", "bevformer"])
+        with patch.object(HTTPServer, "serve_forever", interact), patch.multiple(app.config, WEB_PORT=0, WEB_SOURCE="nuscenes"):
+            app.main(model=BEVFormer(predict))
 
     def test_model_switch_reprocesses_nuscenes_and_saved_frames(self):
         serve = HTTPServer.serve_forever
@@ -134,7 +135,8 @@ class WebViewerReplayTests(unittest.TestCase):
             recorder.write_sensor_frame(read_sensor_frame(source, "scene-0061", 0))
             recorder.finish()
             before = file_hashes(Path(folder))
-            app.main(["--viewer", "--web", "--web-port", "0", "--recordings-root", folder])
+            with patch.multiple(app.config, WEB_PORT=0, RECORDINGS_ROOT=Path(folder)):
+                app.main()
             self.assertEqual(file_hashes(Path(folder)), before)
 
     def test_web_sources_download_and_confirmed_deletion(self):
@@ -287,14 +289,9 @@ class WebViewerReplayTests(unittest.TestCase):
 
             with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer, \
                     patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
-                app.main(["--replay", "--recordings-root", str(root), "--web", "--web-port", "0", "--model", "none",
-                          "--frame", "1", "--fps", "8", "--max-range", "30", "--lidar-stride", "3"])
+                with patch.multiple(app.config, RECORDINGS_ROOT=root, WEB_PORT=0, START_FRAME=1,
+                                    FPS=8, MAX_RANGE_M=30, LIDAR_STRIDE=3):
+                    app.main()
                 writer.assert_not_called()
             self.assertFalse(output.exists())
             self.assertTrue((root / "2026_12_23_100002").is_dir())
-
-    def test_web_mode_rejects_other_modes(self):
-        with self.assertRaisesRegex(SystemExit, "--web requires"):
-            app.main(["--capture", "nuscenes", "--web", "--model", "none"])
-        with self.assertRaisesRegex(SystemExit, "--web requires"):
-            app.main(["--synthetic", "--web"])

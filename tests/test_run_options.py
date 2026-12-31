@@ -1,76 +1,72 @@
+"""Exercise application defaults without starting a camera or requiring a dataset."""
+import json
+import unittest
+from http.server import HTTPServer
 from pathlib import Path
-from unittest import TestCase
+from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest.mock import patch
+from urllib.request import urlopen
 
-from world_model import __main__ as app
+from world_model import __main__ as app, config
 
 
-class RunOptionsTests(TestCase):
-    def test_model_override_applies_once(self):
-        with patch.multiple(app, DEFAULT_MODEL="ground_truth", BEVFORMER_BACKEND=lambda frame: []):
-            sensors = app.parse_args(["--model", "none"])
-            self.assertIsNone(app.select_inference_model(sensors.model))
-            self.assertFalse(sensors.annotations)
-            model_only = app.parse_args(["--model", "bevformer", "--no-annotations"])
-            self.assertIsInstance(app.select_inference_model(model_only.model), app.BEVFormer)
-            self.assertFalse(model_only.annotations)
-            self.assertTrue(app.parse_args(["--model", "bevformer"]).annotations)
-            defaults = app.parse_args([])
-            self.assertIsNone(app.select_inference_model(defaults.model))
-            self.assertTrue(defaults.annotations)
-
-    def test_mock_is_not_a_capture_mode(self):
-        with self.assertRaises(SystemExit) as error:
-            app.parse_args(["--capture", "mock"])
-        self.assertEqual(error.exception.code, 2)
-
-    def test_default_launch_opens_viewer_after_one_off_capture(self):
-        self.assertEqual(app.parse_args(["--capture", "nuscenes"]).mode, "nuscenes")
-        self.assertEqual(app.parse_args([]).mode, "viewer")
-
-    def test_replay_defaults_to_recording_root(self):
-        with patch.object(app, "DEFAULT_MODE", "replay"):
-            self.assertEqual(app.parse_args([]).replay, app.RECORDING_ROOT)
-
-    def test_replay_folder_can_be_pinned_or_overridden(self):
-        folder = Path("recorder/2026_12_20_090405")
-        with patch.multiple(app, DEFAULT_MODE="replay", DEFAULT_REPLAY_FROM=folder):
-            self.assertEqual(app.parse_args([]).replay, folder)
-            self.assertEqual(app.parse_args(["--replay"]).replay, app.RECORDING_ROOT)
-            self.assertEqual(app.parse_args(["--replay", "other"]).replay, Path("other"))
-            self.assertEqual(app.parse_args(["--viewer"]).mode, "viewer")
-
-    def test_capture_uses_configured_defaults_and_accepts_overrides(self):
-        output = Path("exports/drive")
-        with patch.multiple(app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=output):
-            defaults = app.parse_args([])
-            override = app.parse_args(["--capture", "nuscenes", "--count", "2", "--record-to", "other"])
-
-        self.assertEqual((defaults.mode, defaults.count, defaults.record_to), ("nuscenes", 3, output))
-        self.assertEqual((override.mode, override.count, override.record_to), ("nuscenes", 2, Path("other")))
-
-    def test_viewer_override_ignores_capture_defaults(self):
-        with patch.multiple(
-            app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=3, DEFAULT_RECORD_TO=Path("exports/drive"),
-            DEFAULT_MODEL="none", DEFAULT_START_FRAME=12,
+class StartupTests(unittest.TestCase):
+    def test_website_starts_without_opening_sensors_or_loading_a_model(self):
+        with (
+            patch.object(app, "WebViewer") as viewer,
+            patch.object(app, "load_nuscenes_dataset") as load,
+            patch.object(app.live_source, "read_camera") as camera,
+            patch.multiple(config, WEB_PORT=9876, RECORDINGS_ROOT=Path("example"), FPS=6),
         ):
-            viewer = app.parse_args(["--viewer", "--annotations"])
+            app.main()
+            viewer.return_value.run.assert_called_once_with()
+            settings = viewer.call_args.kwargs
+            self.assertEqual(settings["mode"], "replay")
+            self.assertEqual(settings["port"], 9876)
+            self.assertEqual(settings["recordings_root"], Path("example"))
+            self.assertEqual(settings["fps"], 6)
+            self.assertEqual(settings["model_selection"].status()["active"], "none")
+            load.assert_not_called()
+            camera.assert_not_called()
 
-        self.assertEqual(viewer.mode, "viewer")
-        self.assertEqual(viewer.frame, 12)
-        self.assertEqual(viewer.model, "none")
-        self.assertTrue(viewer.annotations)
-        self.assertIsNone(viewer.record_to)
-        self.assertIsNone(viewer.count)
+    def test_empty_library_opens_without_a_dataset(self):
+        def interact(server):
+            server.timeout = 5
+            thread = Thread(target=server.handle_request)
+            thread.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/api/viewer", timeout=5) as response:
+                    info = json.load(response)
+                self.assertEqual(info["source"], "replay")
+                self.assertEqual(info["recordings"], [])
+                self.assertEqual(info["count"], 0)
+            finally:
+                thread.join(6)
+
+        with (
+            TemporaryDirectory() as folder,
+            patch.multiple(config, WEB_PORT=0, RECORDINGS_ROOT=Path(folder), NUSCENES_ROOT=Path(folder) / "missing"),
+            patch.object(HTTPServer, "serve_forever", interact),
+        ):
+            app.main()
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_invalid_config_fails_before_startup(self):
+        for setting, value in (("WEB_PORT", 65536), ("WEB_SOURCE", "mock"), ("FPS", 0), ("LIDAR_STRIDE", 0)):
+            with self.subTest(setting=setting), patch.object(config, setting, value):
+                with self.assertRaisesRegex(ValueError, setting):
+                    app.main()
 
     def test_main_chooses_matplotlib_viewer(self):
         with patch.object(app, "load_nuscenes_dataset") as load, \
                 patch.object(app, "scene_frame_count", return_value=4), \
                 patch.object(app, "MatplotlibViewer") as viewer:
-            app.main(["--viewer", "--model", "none"])
+            with patch.object(config, "STARTUP", "matplotlib"):
+                app.main()
 
         playback, count = viewer.call_args.args
         self.assertIs(playback.dataset, load.return_value)
         self.assertEqual(count, 4)
-        self.assertEqual(viewer.call_args.kwargs["start_frame"], app.DEFAULT_START_FRAME)
+        self.assertEqual(viewer.call_args.kwargs["start_frame"], config.START_FRAME)
         viewer.return_value.run.assert_called_once_with()

@@ -8,8 +8,8 @@ from unittest.mock import patch
 import numpy as np
 
 from tests.sensor_fixtures import mock_camera_readings
-from world_model import __main__ as app
-from world_model.recording.recorder import completed_recordings
+from world_model.adapters import load_nuscenes_dataset
+from world_model.recording.recorder import RECORDING_VERSION, completed_recordings
 from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.viewer.playback import ViewerPlayback
@@ -38,11 +38,10 @@ class WebcamRecorderTests(unittest.IsolatedAsyncioTestCase):
             recorder.finish()
             self.assertEqual(completed_recordings(root), [recorder.output])
 
-            args = app.parse_args(["--replay", "--recordings-root", folder])
-            dataset = app.open_dataset(args)
+            dataset = load_nuscenes_dataset(recorder.output, RECORDING_VERSION)
             self.assertEqual(len(dataset.sample_data), 2)
             self.assertEqual([sensor["channel"] for sensor in dataset.sensor], ["CAM_FRONT"])
-            playback = ViewerPlayback(dataset, args.scene, len(frames))
+            playback = ViewerPlayback(dataset, dataset.scene[0]["name"], len(frames))
             self.assertEqual(playback.time_bounds_us(), (100, 500100))
             stream = playback.sensor_frames()
             try:

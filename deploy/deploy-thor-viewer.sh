@@ -182,6 +182,17 @@ report_port_listener() {
     done < <(printf '%s\n' "$listener" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
 }
 
+# --deploy can package an older origin/main that still requires viewer flags.
+viewer_launch_settings() {
+    if [[ -f "$stage/world_model/config.py" ]]; then
+        printf 'Environment=WORLD_MODEL_PORT=%s\nEnvironment=WORLD_MODEL_RECORDINGS_ROOT=%s\n' "$port" "$recordings_root"
+        printf 'ExecStart=%s -m world_model\n' "$python"
+    else
+        printf 'ExecStart=%s -m world_model --replay --web --model none --web-port %s --recordings-root %s\n' \
+            "$python" "$port" "$recordings_root"
+    fi
+}
+
 install_viewer_service() {
     if [[ "$scope" != user ]]; then
         echo "System service $unit was not found." >&2
@@ -200,7 +211,7 @@ Description=World Model Viewer
 
 [Service]
 WorkingDirectory=$root
-ExecStart=$python -m world_model --replay --web --model none --web-port $port
+$(viewer_launch_settings)
 Restart=on-failure
 RestartSec=2
 
@@ -246,6 +257,10 @@ finish_activation() {
             if [[ -e "$root/world_model" ]]; then mv "$root/world_model" "$stage/failed" || return 1; fi
             mv "$stage/previous" "$root/world_model" || return 1
         fi
+        if [[ -n "$launcher_override" ]]; then
+            rm -f -- "$launcher_override"
+            "${systemctl_cmd[@]}" daemon-reload || true
+        fi
         if [[ -n "$migration_unit_file" ]]; then
             "${systemctl_cmd[@]}" disable "$unit" || true
             rm -f -- "$migration_unit_file"
@@ -264,7 +279,7 @@ activate_viewer() (
     if [[ "$scope" == system ]]; then systemctl_cmd=(sudo -n systemctl); fi
     local restore=false was_active=false stage restart_started=""
     local old_unit=thor-world-dashboard.service new_unit=world-model-viewer.service
-    local migration_unit_file="" old_enabled=false
+    local migration_unit_file="" launcher_override="" old_enabled=false
     trap finish_activation EXIT
     trap 'exit 1' HUP INT TERM
 
@@ -326,6 +341,18 @@ activate_viewer() (
     test -f "$stage/world_model/__main__.py"
     "$python" -m compileall -q "$stage/world_model"
 
+    local recordings_root="$root/recorder" upgrade_launcher=false
+    if [[ "$launch_command" =~ [[:space:]]--recordings-root[[:space:]](/[-A-Za-z0-9_./]+) ]]; then
+        recordings_root="${BASH_REMATCH[1]}"
+    fi
+    if ! $migrate && [[ -f "$stage/world_model/config.py" && "$launch_command" == *" -m world_model --"* ]]; then
+        if [[ "$scope" != user || ! "$launch_command" =~ ^\{[[:space:]]path=(/[-A-Za-z0-9_./]+/python[0-9.]*)[[:space:]] ]]; then
+            echo "Update $unit to run python -m world_model with WORLD_MODEL_PORT and WORLD_MODEL_RECORDINGS_ROOT." >&2
+            exit 1
+        fi
+        python="${BASH_REMATCH[1]}"
+        upgrade_launcher=true
+    fi
     if ! $service_exists; then install_viewer_service; fi
 
     # From here on, a failed command triggers rollback in finish_activation.
@@ -333,20 +360,25 @@ activate_viewer() (
     restore=true
     if $migrate; then
         local config="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-        local recordings_root="$root/recorder"
-        if [[ "$launch_command" =~ [[:space:]]--recordings-root[[:space:]](/[-A-Za-z0-9_./]+) ]]; then
-            recordings_root="${BASH_REMATCH[1]}"
-        fi
         mkdir -p "$config"
         "${systemctl_cmd[@]}" cat "$previous_unit" > "$stage/migrated.service"
         # Keep the old service configuration, with a launch command for this viewer.
-        printf '\n[Service]\nExecStart=\nExecStart=%s -m world_model --replay --web --model none --web-port %s --recordings-root %s\n' \
-            "$python" "$port" "$recordings_root" >> "$stage/migrated.service"
+        printf '\n[Service]\nExecStart=\n' >> "$stage/migrated.service"
+        viewer_launch_settings >> "$stage/migrated.service"
         (set -o noclobber; cat "$stage/migrated.service" > "$config/$unit")
         migration_unit_file="$config/$unit"
         if "${systemctl_cmd[@]}" is-enabled --quiet "$previous_unit"; then old_enabled=true; fi
         "${systemctl_cmd[@]}" daemon-reload
         echo "Migrating $previous_unit to $unit."
+    elif $upgrade_launcher; then
+        # Keep the original unit intact so rollback can remove just this override.
+        local overrides="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit.d"
+        mkdir -p "$overrides"
+        { printf '[Service]\nExecStart=\n'; viewer_launch_settings; } > "$stage/viewer.conf"
+        (set -o noclobber; cat "$stage/viewer.conf" > "$overrides/90-world-model.conf")
+        launcher_override="$overrides/90-world-model.conf"
+        "${systemctl_cmd[@]}" daemon-reload
+        echo "Updated viewer launch settings in $launcher_override"
     fi
     "${systemctl_cmd[@]}" stop "$previous_unit"
     if [[ -n "$(ss -H -ltn "sport = :$port")" ]]; then

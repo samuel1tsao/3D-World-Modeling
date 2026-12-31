@@ -99,7 +99,8 @@ class ViewerPlaybackTests(unittest.TestCase):
             patch.object(plt, "show", side_effect=interact_with_viewer),
             self.assertLogs("world_model.recording.frame_log", level="INFO") as logs,
         ):
-            main(["--viewer", "--frame", "0", "--no-annotations"], model=BEVFormer(predict))
+            with patch("world_model.config.STARTUP", "matplotlib"):
+                main(model=BEVFormer(predict))
 
         self.assertEqual(predicted, ["sample-0", "sample-1", "sample-0"])
         self.assertIn("sample-0", "\n".join(logs.output))

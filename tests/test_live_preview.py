@@ -1,4 +1,4 @@
-"""Exercise the web preview through the capture CLI without sensor hardware."""
+"""Exercise the web preview through the website without sensor hardware."""
 import asyncio
 import json
 import tempfile
@@ -16,7 +16,7 @@ from tests.sensor_fixtures import mock_camera_readings
 
 
 class LivePreviewTests(unittest.TestCase):
-    def run_preview(self, check, *options, model=None, recordings=0):
+    def run_preview(self, check, *, model=None, recordings=0):
         serve = HTTPServer.serve_forever
 
         def interact(server):
@@ -36,12 +36,13 @@ class LivePreviewTests(unittest.TestCase):
                 server.shutdown()
                 worker.join(3)
 
-        with tempfile.TemporaryDirectory() as root, patch.object(app, "RECORDING_ROOT", Path(root)), \
-             patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "NuScenesRecorder") as recorder:
-            args = ["--capture", "live", "--web", "--web-port", "0", *options]
-            if model is None:
-                args.extend(["--model", "none"])
-            app.main(args, model=model)
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.multiple(app.config, RECORDINGS_ROOT=Path(root), WEB_SOURCE="live", WEB_PORT=0),
+            patch.object(HTTPServer, "serve_forever", interact),
+            patch.object(app, "NuScenesRecorder") as recorder,
+        ):
+            app.main(model=model)
             recorder.assert_not_called()
             self.assertEqual(len(list(Path(root).iterdir())), recordings)
 
@@ -93,7 +94,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertNotIn("image", get("latest?since=2"))
 
         with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(2)):
-            self.run_preview(check, "--count", "2")
+            self.run_preview(check)
 
     def test_removed_mock_source_is_rejected(self):
         def check(get):
@@ -204,7 +205,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertGreaterEqual(result["age"], 0)
 
         with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
-            self.run_preview(check, "--count", "1", model=model)
+            self.run_preview(check, model=model)
 
     def test_idle_live_adapter_is_cancelled_on_shutdown(self):
         closed = threading.Event()
@@ -271,7 +272,3 @@ class LivePreviewTests(unittest.TestCase):
 
         with patch("world_model.sensors.live_source.read_camera", disconnected):
             self.run_preview(check)
-
-    def test_preview_rejects_recording(self):
-        with self.assertRaisesRegex(SystemExit, "cannot write recordings"):
-            app.main(["--capture", "live", "--web", "--model", "none", "--record-to", "unused"])

@@ -1,6 +1,9 @@
 """Round-trip the local mini dataset when available."""
 import asyncio
 import json
+from http.server import HTTPServer
+from threading import Thread
+from urllib.request import urlopen
 import tempfile
 import unittest
 from dataclasses import replace
@@ -25,45 +28,40 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
 class RecordingFolderTests(unittest.TestCase):
-    def test_live_recording_command_publishes_two_camera_only_runs(self):
+    def test_live_recording_publishes_two_camera_only_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             runs = []
             for count in (2, 1):
                 with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(count)):
-                    app.main(["--capture", "live", "--record", "--count", str(count),
-                              "--model", "none", "--recordings-root", folder])
+                    with patch.multiple(app.config, STARTUP="capture_live", RECORD_LIVE=True,
+                                        CAPTURE_COUNT=count, RECORDINGS_ROOT=root):
+                        app.main()
                 runs.append(latest_recording(root))
 
             self.assertNotEqual(*runs)
-            for args, expected, count in (
-                (["--replay", "--recordings-root", folder], runs[1], 1),
-                (["--replay", str(runs[0])], runs[0], 2),
-            ):
-                options = app.parse_args(args)
-                dataset = app.open_dataset(options)
-                self.assertEqual(Path(dataset.dataroot), expected.resolve())
-                self.assertEqual(scene_frame_count(dataset, options.scene), count)
-                frame = read_sensor_frame(dataset, options.scene, count - 1)
+            for expected, count in zip(runs, (2, 1)):
+                dataset = load_nuscenes_dataset(expected, RECORDING_VERSION)
+                scene = dataset.scene[0]["name"]
+                self.assertEqual(scene_frame_count(dataset, scene), count)
+                frame = read_sensor_frame(dataset, scene, count - 1)
                 self.assertEqual(set(frame.capture_timestamps_us), {"camera"})
                 self.assertEqual(frame.radar_points_xyz_m.shape, (0, 3))
                 self.assertEqual(frame.lidar_points_xyz_m.shape, (0, 3))
             self.assertEqual(set(root.iterdir()), set(runs))
 
-    def test_live_recording_requires_bounded_terminal_capture(self):
-        for options in ([], ["--web", "--count", "1"]):
-            with self.assertRaisesRegex(SystemExit, "finite --count"):
-                app.main(["--capture", "live", "--record", *options])
+    def test_live_recording_requires_bounded_capture(self):
+        with patch.multiple(app.config, STARTUP="capture_live", RECORD_LIVE=True, CAPTURE_COUNT=None):
+            with self.assertRaisesRegex(ValueError, "finite CAPTURE_COUNT"):
+                app.main()
 
     def test_live_capture_does_not_create_a_recording(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+            app.config, STARTUP="capture_live", RECORDINGS_ROOT=Path(folder), CAPTURE_COUNT=1,
+        ):
             with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
-                app.main(["--capture", "live", "--count", "1", "--model", "none"])
+                app.main()
             self.assertEqual(list(Path(folder).iterdir()), [])
-            output = Path(folder) / "live"
-            with self.assertRaises(SystemExit):
-                app.main(["--capture", "live", "--record-to", str(output), "--model", "none"])
-            self.assertFalse(output.exists())
 
     def test_same_second_captures_and_unfinished_runs(self):
         with tempfile.TemporaryDirectory() as folder, patch("world_model.recording.recorder.datetime") as clock:
@@ -94,8 +92,7 @@ class RecordingTests(unittest.TestCase):
 
             # Derive a camera-only fixture from the exported sample and camera file.
             table = output / RECORDING_VERSION / "sample_data.json"
-            args = app.parse_args(["--replay", str(output)])
-            dataset = app.open_dataset(args)
+            dataset = load_nuscenes_dataset(output, RECORDING_VERSION)
             camera_token = dataset.get("sample", expected.frame_id)["data"]["CAM_FRONT"]
             captures = json.loads(table.read_text(encoding="utf-8"))
             for capture in captures:
@@ -106,7 +103,7 @@ class RecordingTests(unittest.TestCase):
             table.write_text(json.dumps([capture for capture in captures if capture["token"] == camera_token]),
                              encoding="utf-8")
 
-            playback = ViewerPlayback(app.open_dataset(args), scene, 1)
+            playback = ViewerPlayback(load_nuscenes_dataset(output, RECORDING_VERSION), scene, 1)
 
             async def load_frame():
                 playback.request_frame(0)
@@ -130,35 +127,35 @@ class RecordingTests(unittest.TestCase):
 
     def test_ide_capture_twice_and_replay_latest(self):
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
-            app, DEFAULT_MODE="nuscenes", DEFAULT_COUNT=2, RECORDING_ROOT=Path(folder),
-            DEFAULT_REPLAY_FROM=Path(folder), DEFAULT_RECORD_TO=None,
+            app.config, STARTUP="capture_nuscenes", CAPTURE_COUNT=2, RECORDINGS_ROOT=Path(folder),
+            WEB_PORT=0, NUSCENES_SCENE="scene-0103",
         ):
-            app.main([])
+            app.main()
             first = latest_recording(Path(folder))
-            app.main([])
+            app.main()
             second = latest_recording(Path(folder))
             self.assertNotEqual(first, second)
-            with patch.object(app, "DEFAULT_MODE", "replay"), patch("world_model.viewer.matplotlib_viewer.SceneViewer") as viewer, \
-                    patch.object(app.plt, "show"):
-                app.main([])
-                playback, count = viewer.call_args.args
-                self.assertEqual(Path(playback.dataset.dataroot), second.resolve())
-                self.assertEqual(count, 2)
-                self.assertIsNone(read_sensor_frame(playback.dataset, playback.scene, 0).annotations)
-            self.assertEqual(set(Path(folder).iterdir()), {first, second})
+            self.assertRegex(second.name, r"^\d{4}_\d{2}_\d{2}_\d{6}(_\d+)?$")
 
-    def test_capture_and_replay_commands(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(app, "RECORDING_ROOT", Path(folder)):
-            app.main(["--capture", "nuscenes", "--scene", "scene-0103", "--count", "2"])
-            output = latest_recording(Path(folder))
-            self.assertRegex(output.name, r"^\d{4}_\d{2}_\d{2}_\d{6}$")
-            with patch("world_model.viewer.matplotlib_viewer.SceneViewer") as viewer, patch.object(app.plt, "show"):
-                for command in (["--replay"], ["--replay", folder], ["--replay", str(output)]):
-                    app.main(command)
-                    playback, count = viewer.call_args.args
-                    self.assertEqual((playback.scene, count), ("scene-0103", 2))
-                    self.assertEqual(Path(playback.dataset.dataroot), output.resolve())
-            self.assertEqual(list(Path(folder).iterdir()), [output])
+            def interact(server):
+                for endpoint in ("viewer", "frame?index=1"):
+                    server.timeout = 5
+                    thread = Thread(target=server.handle_request)
+                    thread.start()
+                    try:
+                        with urlopen(f"http://127.0.0.1:{server.server_port}/api/{endpoint}", timeout=5) as response:
+                            result = json.load(response)
+                    finally:
+                        thread.join(6)
+                    if endpoint == "viewer":
+                        self.assertEqual(result["recording"], second.name)
+                        self.assertEqual((result["scene"], result["count"]), ("scene-0103", 2))
+                    else:
+                        self.assertIsNone(result["ground_truth_boxes"])
+
+            with patch.object(app.config, "STARTUP", "web"), patch.object(HTTPServer, "serve_forever", interact):
+                app.main()
+            self.assertEqual(set(Path(folder).iterdir()), {first, second})
 
     def test_recording_reopens_without_original_files(self):
         source = load_nuscenes_dataset(ROOT)

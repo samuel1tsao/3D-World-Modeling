@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from world_model.sensors.frame_assembly import FrameAssembler, build_sensor_frame
-from tests.sensor_fixtures import mock_sensor_readings
+from tests.sensor_fixtures import camera_image, mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
 
 
@@ -40,7 +40,7 @@ class FrameAssemblyTests(unittest.IsolatedAsyncioTestCase):
 
         def reading(channel, timestamp):
             camera = channel == "camera"
-            data = np.zeros((1, 1, 3), np.uint8) if camera else np.zeros((1, 3))
+            data = camera_image(np.zeros((1, 1, 3), np.uint8)) if camera else np.zeros((1, 3))
             return SensorReading(channel, timestamp, data, np.eye(4), "v1", np.eye(3) if camera else None)
 
         for channel in ("camera", "radar", "lidar"):

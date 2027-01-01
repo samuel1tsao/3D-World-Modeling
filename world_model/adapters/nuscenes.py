@@ -35,7 +35,7 @@ def scene_from_sensor_frame(
     pose = camera_pose_in_rig(frame)
 
     # Derive the view cone's horizontal FOV and aspect ratio from image size and focal lengths.
-    height, width = frame.image_rgb.shape[:2]
+    height, width = frame.camera_image.height, frame.camera_image.width
     focal_x = frame.camera_intrinsics[0, 0]
     focal_y = frame.camera_intrinsics[1, 1]
     horizontal_fov_deg = float(np.degrees(2 * np.arctan(width / (2 * focal_x))))

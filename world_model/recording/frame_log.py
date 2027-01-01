@@ -17,14 +17,14 @@ def log_sensor_frame(frame: SensorFrame) -> None:
         "  Frame ID: %s\n"
         "  Reference time: %s us\n"
         "  Capture times: %s\n"
-        "  Camera RGB: shape=%s, dtype=%s\n"
+        "  Camera: %s %dx%d, %d bytes\n"
         "  Radar XYZ:  shape=%s, dtype=%s\n"
         "  LiDAR XYZ:  shape=%s, dtype=%s\n"
         "  Camera intrinsics: %s\n"
         "  Rig-to-camera transform: %s\n"
         "  Calibration version: %s",
         frame.frame_id, frame.reference_timestamp_us, timestamps,
-        frame.image_rgb.shape, frame.image_rgb.dtype,
+        frame.camera_image.encoding, frame.camera_image.width, frame.camera_image.height, len(frame.camera_image.data),
         frame.radar_points_xyz_m.shape, frame.radar_points_xyz_m.dtype,
         frame.lidar_points_xyz_m.shape, frame.lidar_points_xyz_m.dtype,
         frame.camera_intrinsics.tolist(), frame.rig_to_camera.tolist(),

@@ -16,7 +16,7 @@ class FrameLogTests(unittest.IsolatedAsyncioTestCase):
                 recorder.finish()
             message = "\n".join(logs.output)
             self.assertIn(frame.frame_id, message)
-            self.assertIn("Camera RGB: shape=(48, 64, 3)", message)
+            self.assertIn("Camera: png 64x48", message)
             self.assertIn("Radar XYZ:", message)
             self.assertIn("LiDAR XYZ:", message)
             self.assertIn("mock-v1", message)

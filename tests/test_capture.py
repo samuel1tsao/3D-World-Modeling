@@ -6,26 +6,29 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from world_model.__main__ import live_sensor_frames, run_capture
 from world_model.adapters import SensorFrame
 from world_model.world.builder import WorldBuilder
 from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames
-from tests.sensor_fixtures import mock_sensor_readings
+from tests.sensor_fixtures import camera_image, mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
 
 
 def reading(channel, timestamp=1, version="v1"):
     camera = channel == "camera"
-    data = np.zeros((2, 2, 3), dtype=np.uint8) if camera else np.ones((1, 3))
+    data = camera_image(np.zeros((2, 2, 3), dtype=np.uint8)) if camera else np.ones((1, 3))
     return SensorReading(channel, timestamp, data, np.eye(4), version, np.eye(3) if camera else None)
 
 
 class CaptureTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_startup_keeps_first_image_and_reuses_camera(self):
         camera = Mock()
-        camera.read.side_effect = [(True, np.array([[[1, 2, i]]], dtype=np.uint8)) for i in (3, 4)]
+        packets = [camera_image(np.full((2, 3, 3), i, np.uint8), "JPEG").data + b"padding" for i in (3, 40)]
+        buffer = np.frombuffer(packets[0], np.uint8).copy()
+        camera.read.side_effect = [(True, buffer.reshape(1, -1)), (True, np.frombuffer(packets[1], np.uint8))]
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
                 patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera) as opened, \
                 patch("world_model.__main__.assemble_sensor_frames", wraps=assemble_sensor_frames) as assemble:
@@ -35,7 +38,10 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         opened.assert_called_once()
         camera.open.assert_called_once()
         camera.release.assert_called_once()
-        self.assertEqual([f.image_rgb[0, 0].tolist() for f in frames], [[3, 2, 1], [4, 2, 1]])
+        camera.set.assert_any_call(cv2.CAP_PROP_CONVERT_RGB, 0)
+        buffer[:] = 0
+        self.assertEqual([frame.camera_image.data for frame in frames], packets)
+        np.testing.assert_equal(frames[0].camera_intrinsics, [[3, 0, 1.5], [0, 3, 1], [0, 0, 1]])
         self.assertTrue(all(set(f.capture_timestamps_us) == {"camera"} for f in frames))
 
     async def test_live_startup_requires_a_usable_camera(self):
@@ -49,9 +55,22 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             await anext(live_sensor_frames())
         camera.release.assert_called_once()
 
+    async def test_live_capture_rejects_decoded_or_incomplete_packets(self):
+        jpeg = camera_image(np.zeros((2, 3, 3), np.uint8), "JPEG").data
+        for packet in (np.zeros((2, 3, 3), np.uint8), np.frombuffer(jpeg[:-2], np.uint8)):
+            camera = Mock()
+            camera.read.return_value = True, packet
+            with self.subTest(shape=packet.shape), \
+                    patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
+                    patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera), \
+                    self.assertRaisesRegex(OSError, "JPEG"):
+                await anext(live_sensor_frames())
+            camera.release.assert_called_once()
+
     async def test_stopping_live_capture_releases_the_camera(self):
         camera = Mock()
-        camera.read.return_value = True, np.zeros((2, 2, 3), dtype=np.uint8)
+        packet = camera_image(np.zeros((2, 2, 3), np.uint8), "JPEG").data
+        camera.read.return_value = True, np.frombuffer(packet, np.uint8)
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
                 patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera):
             frames = live_sensor_frames()
@@ -92,12 +111,15 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         async def source():
             camera = reading("camera")
             yield camera
-            camera.data[:] = 99
-            yield reading("radar")
+            camera.camera_intrinsics[:] = 99
+            radar = reading("radar")
+            yield radar
+            radar.data[:] = 99
             yield reading("lidar")
 
         frame, = [item async for item in assemble_sensor_frames(source())]
-        np.testing.assert_equal(frame.image_rgb, 0)
+        np.testing.assert_equal(frame.camera_intrinsics, np.eye(3))
+        np.testing.assert_equal(frame.radar_points_xyz_m, [[1, 1, 1]])
 
     async def test_rejected_readings_allow_retries_at_the_same_timestamp(self):
         async def source():

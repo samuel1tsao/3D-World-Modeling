@@ -1,11 +1,21 @@
 """Generate synthetic camera, radar and LiDAR readings."""
 import asyncio
 import itertools
+from io import BytesIO
 from collections.abc import AsyncIterator
 
 import numpy as np
 
+from PIL import Image
+
+from world_model.sensors.camera_image import CameraImage
 from world_model.sensors.sensor_reading import SensorReading
+
+
+def camera_image(rgb: np.ndarray, encoding: str = "PNG") -> CameraImage:
+    buffer = BytesIO()
+    Image.fromarray(rgb).save(buffer, format=encoding)
+    return CameraImage(buffer.getvalue())
 
 
 async def mock_sensor_readings(count: int | None = 5) -> AsyncIterator[SensorReading]:
@@ -20,7 +30,7 @@ async def mock_sensor_readings(count: int | None = 5) -> AsyncIterator[SensorRea
             transform[:3, 3] = offset
             image = channel == "camera"
             yield SensorReading(channel, i * 500_000 + {"camera": 0, "radar": 3_000, "lidar": 8_000}[channel],
-                                np.zeros((48, 64, 3), dtype=np.uint8) if image else np.array([[1., 0., 0.]]),
+                                camera_image(np.zeros((48, 64, 3), dtype=np.uint8)) if image else np.array([[1., 0., 0.]]),
                                 transform, "mock-v1", np.eye(3) if image else None)
 
 

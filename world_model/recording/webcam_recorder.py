@@ -11,7 +11,7 @@ from .recorder import create_recording_directory, link_sequence, publish_recordi
 
 
 class WebcamRecorder:
-    """Write PNGs in capture order and publish one replayable scene on finish."""
+    """Write original camera images in capture order and publish one replayable scene on finish."""
 
     def __init__(self, recording_root: Path):
         self.output = create_recording_directory(recording_root)
@@ -35,11 +35,12 @@ class WebcamRecorder:
             if samples and frame.reference_timestamp_us <= samples[-1]["timestamp"]:
                 raise ValueError("Frame timestamps must increase")
 
-            filename = f"samples/CAM_FRONT/{len(samples):06d}.png"
+            extension = "jpg" if frame.camera_image.encoding == "jpeg" else "png"
+            filename = f"samples/CAM_FRONT/{len(samples):06d}.{extension}"
             rows = encode_nuscenes_camera_sample(
                 frame, scene_token=self._scene_token, camera_token=self._camera_token, filename=filename,
             )
-            Image.fromarray(frame.image_rgb).save(self.output / filename)
+            (self.output / filename).write_bytes(frame.camera_image.data)
             for table, row in rows.items():
                 self._tables[table].append(row)
             self._frame_ids.add(frame.frame_id)
@@ -82,9 +83,7 @@ def encode_nuscenes_camera_sample(
     """Convert one camera-only frame into nuScenes metadata without writing files."""
     if set(frame.capture_timestamps_us) != {"camera"}:
         raise ValueError("Expected a camera-only frame")
-    image = frame.image_rgb
-    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or not image.size:
-        raise ValueError("Expected a nonempty RGB image with uint8 pixels")
+    image = frame.camera_image
 
     camera_to_rig = np.linalg.inv(frame.rig_to_camera)
     calibration_token = uuid4().hex
@@ -97,8 +96,8 @@ def encode_nuscenes_camera_sample(
         "sample_data": {
             "token": uuid4().hex, "sample_token": frame.frame_id,
             "ego_pose_token": pose_token, "calibrated_sensor_token": calibration_token,
-            "timestamp": camera_timestamp, "filename": filename, "fileformat": "png",
-            "is_key_frame": True, "height": image.shape[0], "width": image.shape[1],
+            "timestamp": camera_timestamp, "filename": filename, "fileformat": Path(filename).suffix[1:],
+            "is_key_frame": True, "height": image.height, "width": image.width,
         },
         "calibrated_sensor": {
             "token": calibration_token, "sensor_token": camera_token,

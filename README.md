@@ -94,7 +94,7 @@ flowchart TB
 
     subgraph Sources["Data Sources (choose one)"]
         N[nuScenes / Replay]
-        L[Live camera<br/>Adesso CyberTrack H5]
+        L[Live MJPEG camera<br/>Adesso CyberTrack H5]
     end
 
     N & L --> P[publish_sensor_frames]
@@ -127,9 +127,9 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    S[Live source] -->|SensorReading| A[assemble_sensor_frames]
+    S[V4L2 camera worker] -->|SensorReading with JPEG bytes| A[assemble_sensor_frames]
     A -->|Each reading| F[FrameAssembler]
-    F -->|Check & copy| V[validated_snapshot]
+    F -->|Validate and copy mutable arrays| V[validated_snapshot]
     V -->|Valid| M[Match time & calibration<br/>50 ms window]
     V -->|Invalid| X[Report & skip]
     M -->|All active sensors ready| Out[Yield SensorFrame]
@@ -144,6 +144,14 @@ flowchart LR
 | --- | --- |
 | Sensor frame · `raw_lidar_points_xyz_m` | `[1, 0, 0]` |
 | Vehicle rig frame ([transforms.py](world_model/geometry/transforms.py)) · `lidar_points_xyz_m` | `[1, 0, 2.1]` |
+
+### Camera images
+
+The camera worker requests MJPEG with OpenCV automatic decoding disabled. It copies each packet once before the driver can reuse its buffer. [CameraImage](world_model/sensors/camera_image.py) reads the image format and dimensions from the header. Live capture, nuScenes and saved recordings all expose the original bytes as `frame.camera_image.data`.
+
+- The recording worker writes the bytes unchanged. Older PNG recordings still open.
+- The web server sends the full image and its media type for each requested preview. The browser decodes it. This uses more bandwidth than the previous 960 × 540 thumbnails.
+- Models call `frame.camera_image.decode_rgb()` when they need pixels. Detection and depth estimation share one RGB array per prediction. The frame keeps only the compressed image. For existing notebook code, `frame.image_rgb` decodes on each access.
 
 ### Model inference & occupancy
 
@@ -231,12 +239,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Src[nuScenes keyframes<br/>or live webcam PNGs] --> Rec[Recorder<br/>unannotated]
+    Src[nuScenes keyframes<br/>or live webcam JPEGs] --> Rec[Recorder<br/>unannotated]
     Rec --> Dir["recorder/YYYY_MM_DD_HHMMSS/<br/>v1.0-test/ + validation.jsonl"]
     Dir --> Rep[Saved recordings]
 ```
 
-Each capture writes a timestamped folder (suffixes like `_1` avoid same-second collisions). The [nuScenes recorder](world_model/recording/recorder.py) copies front camera, front radar, roof LiDAR, calibration, poses, and maps while omitting annotations and intermediate sweeps. The [webcam recorder](world_model/recording/webcam_recorder.py) stores lossless PNGs with placeholder identity poses and a blank map. Only completed runs are published.
+Each capture writes a timestamped folder (suffixes like `_1` avoid same-second collisions). The [nuScenes recorder](world_model/recording/recorder.py) copies front camera, front radar, roof LiDAR, calibration, poses, and maps while omitting annotations and intermediate sweeps. The [webcam recorder](world_model/recording/webcam_recorder.py) writes each original MJPEG packet as a separate `.jpg` file with placeholder identity poses and a blank map. Only completed runs are published.
 
 ### Web viewer controls
 

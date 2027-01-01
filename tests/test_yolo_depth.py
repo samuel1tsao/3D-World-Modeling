@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from tests.sensor_fixtures import camera_image
 from world_model.adapters import SensorFrame
 from world_model.models import yolo_depth
 
@@ -14,7 +15,7 @@ class YoloDepthTests(unittest.TestCase):
     def setUp(self):
         self.frame = SensorFrame(
             frame_id="camera-1", reference_timestamp_us=0, capture_timestamps_us={"camera": 0},
-            image_rgb=np.zeros((9, 9, 3), dtype=np.uint8),
+            camera_image=camera_image(np.zeros((9, 9, 3), dtype=np.uint8)),
             camera_intrinsics=np.array([[10, 0, 3], [0, 10, 2], [0, 0, 1]]),
             rig_to_camera=np.array([[0, -1, 0, 0], [0, 0, -1, 1], [1, 0, 0, -2], [0, 0, 0, 1]]),
             lidar_points_xyz_m=np.empty((0, 3)), radar_points_xyz_m=np.empty((0, 3)),
@@ -34,6 +35,13 @@ class YoloDepthTests(unittest.TestCase):
         # Pixel (4, 4) at 10 m becomes (1, 2, 10) in camera coordinates.
         np.testing.assert_allclose(box.corners_m.mean(axis=0), [12, -1, -1])
         np.testing.assert_allclose(np.ptp(box.corners_m, axis=0), [4.62, 1.92, 1.69])
+
+    def test_detector_and_depth_estimator_share_one_decode(self):
+        detect = Mock(return_value=[self.car])
+        estimate = Mock(return_value=np.ones((9, 9)))
+        model = yolo_depth.YoloMetricDepth(detect, estimate)
+        model.predict(self.frame)
+        self.assertIs(detect.call_args.args[0], estimate.call_args.args[0])
 
     def test_no_eligible_detections_skips_depth_estimation(self):
         detections = [yolo_depth.ImageDetection(name, score, (0, 0, 8, 8))

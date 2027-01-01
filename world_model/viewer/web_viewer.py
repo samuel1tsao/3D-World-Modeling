@@ -1,7 +1,6 @@
 """Browser viewer for replay and live sensor previews."""
 
 import base64
-import io
 import json
 import os
 import shutil
@@ -14,7 +13,6 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import numpy as np
-from PIL import Image
 
 from world_model import Box3D, Scene
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
@@ -327,10 +325,6 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     pass  # The browser cancelled the download.
 
         def send_frame(self, display_scene: Scene, frame: SensorFrame, processing_ms: float, metadata: dict) -> None:
-            image = Image.fromarray(frame.image_rgb)
-            image.thumbnail((960, 540))
-            data = io.BytesIO()
-            image.save(data, format="JPEG", quality=85)
             # Sensor layers precede any model point clouds in WorldBuilder.
             lidar, radar = display_scene.points[:2]
             grid = display_scene.occupancy_grid
@@ -341,7 +335,8 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             self.json_response(200, {
                 **metadata, "frame_id": display_scene.frame_id,
                 "timestamps": frame.capture_timestamps_us,
-                "image": base64.b64encode(data.getvalue()).decode("ascii"),
+                "image_mime": f"image/{frame.camera_image.encoding}",
+                "image": base64.b64encode(frame.camera_image.data).decode("ascii"),
                 "lidar": lidar.xyz_m[:, :2].tolist(), "radar": radar.xyz_m[:, :2].tolist(),
                 "processing_ms": processing_ms, "occupied": occupied,
                 "cell_size": grid.resolution_m if grid is not None else None,

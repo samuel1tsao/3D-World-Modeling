@@ -37,7 +37,7 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
             return [detection]
 
         await self.capture(YoloLidar(detect))
-        self.assertIs(images[0], self.frame.image_rgb)
+        np.testing.assert_array_equal(images[0], self.frame.image_rgb)
         self.assertIsNone(self.scenes[0].occupancy_grid)
         self.assertEqual(self.scenes[0].boxes, ())
 

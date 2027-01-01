@@ -42,7 +42,9 @@ class YoloLidar:
         self.detect = detect_with_depth
 
     def predict(self, frame: SensorFrame) -> Scene | None:
-        detections = self.detect(frame.image_rgb)
+        if not len(frame.lidar_points_xyz_m):
+            return None
+        detections = self.detect(frame.camera_image.decode_rgb())
         # Relative depth has no metre scale. Use only measured LiDAR returns
         # inside the central half of each detection, leaving the rest unknown.
         points = frame.lidar_points_xyz_m
@@ -86,16 +88,17 @@ class YoloMetricDepth:
         self.min_confidence = min_confidence
 
     def predict(self, frame: SensorFrame) -> Scene:
+        image_rgb = frame.camera_image.decode_rgb()
         # Only confident detections of classes with a known size become boxes.
-        detections = [detection for detection in self.detect(frame.image_rgb)
+        detections = [detection for detection in self.detect(image_rgb)
                       if detection.category in TYPICAL_SIZE_XYZ_M
                       and detection.confidence >= self.min_confidence]
         if not detections:
             # The model ran and found nothing, so the grid still shows, with every cell unknown.
             return Scene(frame_id=frame.frame_id)
 
-        depth_m = self.estimate_depth(frame.image_rgb)
-        if depth_m.shape != frame.image_rgb.shape[:2]:
+        depth_m = self.estimate_depth(image_rgb)
+        if depth_m.shape != image_rgb.shape[:2]:
             raise ValueError("Depth map must match the camera image size")
         camera_to_rig = np.linalg.inv(frame.rig_to_camera)
         boxes = []

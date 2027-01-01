@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from numbers import Integral
+from pathlib import Path
 
 import numpy as np
 from nuscenes.utils.data_classes import Box, LidarPointCloud, RadarPointCloud
 from nuscenes.utils.geometry_utils import transform_matrix
-from PIL import Image
 from pyquaternion import Quaternion
 
 from world_model import Box3D
+from world_model.sensors.camera_image import CameraImage
 from world_model.geometry.transforms import project_points, transform_points
 
 
@@ -21,7 +22,7 @@ class SensorFrame:
 
     frame_id: str
     reference_timestamp_us: int
-    image_rgb: np.ndarray
+    camera_image: CameraImage
     capture_timestamps_us: dict[str, int]
     camera_intrinsics: np.ndarray
     rig_to_camera: np.ndarray
@@ -34,6 +35,11 @@ class SensorFrame:
     raw_radar_points_xyz_m: np.ndarray | None = None
     raw_lidar_points_xyz_m: np.ndarray | None = None
     annotations: FrameAnnotations | None = None
+
+    @property
+    def image_rgb(self) -> np.ndarray:
+        """Decode on each access for callers that expect RGB pixels."""
+        return self.camera_image.decode_rgb()
 
 
 @dataclass
@@ -130,14 +136,13 @@ def read_sensor_frame(dataset, scene, frame):
     if radar_points is not None:
         radar_velocity = np.column_stack((radar_points[8:10].T, np.zeros(radar_points.shape[1])))
         radar_velocity = radar_velocity @ sensor_to_rig["radar"][:3, :3].T
-    with Image.open(dataset.get_sample_data_path(camera["token"])) as image:
-        image_rgb = np.asarray(image.convert("RGB"))
+    image_path = Path(dataset.get_sample_data_path(camera["token"]))
     annotations = read_frame_annotations(dataset, scene, sample["token"])
     return SensorFrame(
         annotations=annotations if annotations.objects is not None else None,
         frame_id=sample["token"],
         reference_timestamp_us=sample["timestamp"],
-        image_rgb=image_rgb,
+        camera_image=CameraImage(image_path.read_bytes()),
         capture_timestamps_us=timestamps,
         calibration_version=camera_calibration.get("calibration_version"),
         camera_intrinsics=np.asarray(camera_calibration["camera_intrinsic"]),

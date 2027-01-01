@@ -93,8 +93,8 @@ async def live_sensor_frames() -> AsyncGenerator[SensorFrame, None]:
     try:
         first_readings = await discover_active_sensors(camera_readings)
         active_channels = set(first_readings)
-        height, width = first_readings["camera"].data.shape[:2]
-        logging.info("Active sensors %s, camera %dx%d", sorted(active_channels), width, height)
+        image = first_readings["camera"].data
+        logging.info("Active sensors %s, camera %dx%d", sorted(active_channels), image.width, image.height)
 
         async def sensor_readings() -> AsyncIterator[SensorReading]:
             # Send the readings used for discovery before asking for more.

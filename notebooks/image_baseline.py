@@ -28,7 +28,7 @@ def run_image_baseline(frame: SensorFrame, detector, depth_processor, depth_mode
         outputs = depth_model(**inputs)
     # Resize the distance estimates to match the photo so they line up with the boxes.
     depth_map = depth_processor.post_process_depth_estimation(
-        outputs, target_sizes=[frame.image_rgb.shape[:2]],
+        outputs, target_sizes=[(image.height, image.width)],
     )[0]["predicted_depth"].cpu().numpy()
 
     result = detector.predict(image, verbose=False)[0]

@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from world_model.sensors.camera_image import CameraImage
 from world_model.sensors.sensor_reading import SensorReading
 
 
@@ -35,27 +36,36 @@ def open_webcam(camera: cv2.VideoCapture) -> None:
 
     if not camera.open(str(device.resolve()), cv2.CAP_V4L2):
         raise OSError(f"Cannot open {device}. Check permissions and other camera users.")
-    camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    if not camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")):
+        raise OSError("CyberTrack H5 could not enable MJPEG")
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
-    logging.info("Live camera %s (uncalibrated)", device)
+    if not camera.set(cv2.CAP_PROP_CONVERT_RGB, 0):
+        raise OSError("CyberTrack H5 could not disable automatic MJPEG decoding")
+    logging.info("Live MJPEG camera %s (uncalibrated)", device)
 
 
 def read_image(camera: cv2.VideoCapture) -> SensorReading:
-    """Timestamp one USB image on arrival and convert OpenCV's BGR pixels to RGB."""
-    ok, bgr = camera.read()
+    """Copy the compressed packet before OpenCV can reuse its buffer."""
+    ok, packet = camera.read()
     timestamp_us = time.time_ns() // 1000
-    if not ok or bgr is None or not bgr.size:
+    if not ok or packet is None or not packet.size:
         raise OSError("No image from CyberTrack H5. Check USB and restart live capture.")
 
+    if packet.dtype != np.uint8 or packet.squeeze().ndim != 1:
+        raise OSError("Expected a raw MJPEG packet from CyberTrack H5")
+    image = CameraImage(packet.tobytes())
+    if image.encoding != "jpeg":
+        raise OSError("Expected a JPEG image from CyberTrack H5")
+
     # Display-only estimates. The camera looks forward from the rig origin.
-    height, width = bgr.shape[:2]
+    height, width = image.height, image.width
     intrinsics = np.array([[width, 0, width / 2], [0, width, height / 2], [0, 0, 1]])
     mount = np.array([[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=float)
     return SensorReading(
         channel="camera",
         timestamp_us=timestamp_us,
-        data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB),
+        data=image,
         sensor_to_rig=mount,
         calibration_version="webcam-uncalibrated",
         camera_intrinsics=intrinsics,

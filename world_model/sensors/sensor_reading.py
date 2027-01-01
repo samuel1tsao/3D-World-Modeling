@@ -5,6 +5,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from world_model.sensors.camera_image import CameraImage
+
 SENSOR_CHANNELS = frozenset({"camera", "radar", "lidar"})
 
 
@@ -17,7 +19,7 @@ class SensorReading:
     """A sensor capture with a shared-clock timestamp and mounting transform."""
     channel: str
     timestamp_us: int
-    data: np.ndarray
+    data: CameraImage | np.ndarray
     sensor_to_rig: np.ndarray
     calibration_version: str
     camera_intrinsics: np.ndarray | None = None
@@ -48,7 +50,7 @@ class SensorReading:
         return replace(
             self,
             timestamp_us=int(timestamp),
-            data=self.data.copy(),
+            data=self.data if isinstance(self.data, CameraImage) else self.data.copy(),
             sensor_to_rig=self.sensor_to_rig.astype(float),
             camera_intrinsics=self.camera_intrinsics.copy() if self.channel == "camera" else None,
         )
@@ -70,10 +72,9 @@ def _rigid_transform(matrix: np.ndarray) -> bool:
     )
 
 
-def _camera_valid(image: np.ndarray, intrinsics: np.ndarray | None) -> bool:
+def _camera_valid(image: CameraImage | np.ndarray, intrinsics: np.ndarray | None) -> bool:
     return (
-        isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.size > 0
-        and image.dtype == np.uint8
+        isinstance(image, CameraImage)
         and isinstance(intrinsics, np.ndarray) and intrinsics.shape == (3, 3)
         and _finite_real(intrinsics)
         and intrinsics[0, 0] > 0 and intrinsics[1, 1] > 0

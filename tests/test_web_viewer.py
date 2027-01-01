@@ -210,7 +210,8 @@ class WebViewerReplayTests(unittest.TestCase):
                         expected_frame = read_sensor_frame(dataset, "scene-0061", index)
                         self.assertEqual(result["frame_id"], expected_frame.frame_id)
                         self.assertEqual(result["elapsed_us"], expected_frame.reference_timestamp_us - first_us)
-                    self.assertTrue(base64.b64decode(frame["image"]).startswith(b"\xff\xd8"))
+                    self.assertEqual(frame["image_mime"], "image/jpeg")
+                    self.assertEqual(base64.b64decode(frame["image"]), sensor_frame.camera_image.data)
                     with urlopen(url + f"/api/viewer?recording={older.name}") as response:
                         selected = json.load(response)
                     self.assertEqual((selected["count"], selected["start"], selected["duration_us"]), (1, 0, 0))
@@ -251,7 +252,8 @@ class WebViewerReplayTests(unittest.TestCase):
                         if live.get("image"):
                             break
                         time.sleep(.02)
-                    self.assertTrue(live["image"])
+                    self.assertEqual(live["image_mime"], "image/png")
+                    self.assertTrue(base64.b64decode(live["image"]).startswith(b"\x89PNG"))
                     self.assertIsNone(live["ground_truth_boxes"])
                     self.assertEqual(before, file_hashes(output))
                     self.assertEqual(older_before, file_hashes(older))

@@ -30,7 +30,7 @@ def build_sensor_frame(readings: dict[str, SensorReading]) -> SensorFrame:
         frame_id=uuid.uuid4().hex,
         reference_timestamp_us=camera.timestamp_us,
         capture_timestamps_us={key: item.timestamp_us for key, item in readings.items()},
-        image_rgb=camera.data,
+        camera_image=camera.data,
         camera_intrinsics=camera.camera_intrinsics,
         rig_to_camera=np.linalg.inv(camera.sensor_to_rig),
         raw_radar_points_xyz_m=radar.data if radar is not None else None,

@@ -117,7 +117,7 @@ async function draw(frame, id) {
   const camera = new Image();
   camera.id = "camera";
   camera.alt = "Front camera image";
-  camera.src = "data:image/jpeg;base64," + frame.image;
+  camera.src = "data:" + frame.image_mime + ";base64," + frame.image;
   await camera.decode();
   if (id !== undefined && id !== request) return;
   element("camera").replaceWith(camera);

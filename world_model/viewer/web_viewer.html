@@ -222,7 +222,6 @@ async function pollLatest(session, sequence = 0) {
 function updateRecordingPicker(data) {
   const picker = element("recording");
   picker.replaceChildren();
-  if (data.initial_recording) picker.add(new Option(data.initial_recording + " (opened at startup)", ""));
   for (const name of data.recordings) picker.add(new Option(name, name));
   picker.value = data.recording ?? "";
   picker.disabled = !picker.options.length;

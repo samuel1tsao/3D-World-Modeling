@@ -14,11 +14,3 @@ class SceneReceiver(Protocol):
     def finish(self, error: Exception | None = None) -> None:
         """Notify the UI that capture ended or failed, leaving the last scene available."""
         ...
-
-
-class Viewer(SceneReceiver, Protocol):
-    """Display scenes. The application owns background capture."""
-
-    def run(self) -> None:
-        """Display data until the user closes or stops the viewer."""
-        ...

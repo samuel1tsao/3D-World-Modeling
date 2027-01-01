@@ -22,7 +22,6 @@ class StartupTests(unittest.TestCase):
             app.main()
             viewer.return_value.run.assert_called_once_with()
             settings = viewer.call_args.kwargs
-            self.assertEqual(settings["mode"], "replay")
             self.assertEqual(settings["port"], 9876)
             self.assertEqual(settings["recordings_root"], Path("example"))
             self.assertEqual(settings["fps"], 6)
@@ -53,20 +52,7 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_invalid_config_fails_before_startup(self):
-        for setting, value in (("WEB_PORT", 65536), ("WEB_SOURCE", "mock"), ("FPS", 0), ("LIDAR_STRIDE", 0)):
+        for setting, value in (("WEB_PORT", 65536), ("FPS", 0), ("LIDAR_STRIDE", 0)):
             with self.subTest(setting=setting), patch.object(config, setting, value):
                 with self.assertRaisesRegex(ValueError, setting):
                     app.main()
-
-    def test_main_chooses_matplotlib_viewer(self):
-        with patch.object(app, "load_nuscenes_dataset") as load, \
-                patch.object(app, "scene_frame_count", return_value=4), \
-                patch.object(app, "MatplotlibViewer") as viewer:
-            with patch.object(config, "STARTUP", "matplotlib"):
-                app.main()
-
-        playback, count = viewer.call_args.args
-        self.assertIs(playback.dataset, load.return_value)
-        self.assertEqual(count, 4)
-        self.assertEqual(viewer.call_args.kwargs["start_frame"], config.START_FRAME)
-        viewer.return_value.run.assert_called_once_with()

@@ -11,7 +11,8 @@
 
 | Under `world_model/` | Responsibility |
 | --- | --- |
-| `__main__.py` | Run options, dependency setup, startup and shutdown |
+| `__main__.py` | Website setup, startup and shutdown |
+| `config.py` | Machine settings and processing defaults |
 | `sensors/` | Read sensor inputs and assemble frames |
 | `adapters/` | Translate dataset formats and sensor frames |
 | `pipeline/` | Publish frames and deliver them to subscribers |
@@ -30,19 +31,19 @@
   hardware. Replay is read-only and must never create a recording.
 - Keep recording independent of visualization and inference. Capture must
   work without a viewer.
-- Treat live and replay as data source modes. Web and Matplotlib are viewer
-  implementations. Keep these choices separate in code and documentation.
+- Treat live and replay as data source modes. The website is the only
+  interactive viewer. Keep `run_capture` usable independently in pipeline tests.
 
 ## Development workflow
 
 - Keep `world_model/__main__.py` runnable directly from an IDE. Group editable
-  defaults near the top. Verify that CLI overrides apply to one run.
+  defaults in `world_model/config.py`. Verify environment overrides for one run.
 - Make the active mode, input and output paths clear. Keep README setup
   instructions usable from a fresh checkout, including how to obtain sample
   nuScenes data and run a minimal example.
 - For capture, recording or replay changes, use an isolated recording root.
-  Run nuScenes capture twice through the no-argument IDE path. Verify two
-  distinct completed runs. Switch to replay, confirm it opens the latest run
+  Run nuScenes capture twice through `run_capture`. Verify two distinct
+  completed runs. Launch the website without arguments, confirm it opens the latest run
   and check that replay creates no recording. Keep personal defaults intact.
 
 ## Architecture checks

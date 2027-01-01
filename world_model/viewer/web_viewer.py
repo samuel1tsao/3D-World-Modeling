@@ -31,9 +31,9 @@ def box_edges_xy(boxes: tuple[Box3D, ...]) -> list:
 
 
 def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: str, start_frame: int, *,
-                 max_range_m: float | None, fps: float, recordings_root: Path | None, mode: str,
-                 load_nuscenes: Callable | None, live_feed: Callable[[str], WebPreview | None] | None,
-                 start_live_feed: Callable[[str], None] | None, stop_live_feed: Callable[[str], None] | None,
+                 max_range_m: float | None, fps: float, recordings_root: Path | None,
+                 load_nuscenes: Callable | None, live_feed: Callable[[], WebPreview | None] | None,
+                 start_live_feed: Callable[[], None] | None, stop_live_feed: Callable[[], None] | None,
                  start_recording: Callable[[], None] | None = None, stop_recording: Callable[[], str] | None = None,
                  is_recording: Callable[[], bool] | None = None,
                  model_selection: ModelSelection | None = None):
@@ -42,8 +42,6 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
         raise ValueError(f"Invalid start frame {start_frame} for {playback.total_frames} frames")
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError("FPS must be positive and finite")
-    initial_recording = (Path(playback.dataset.dataroot).resolve()
-                         if mode == "replay" and playback and playback.dataset is not None else None)
     cached_source: tuple[str, ViewerPlayback] | None = None
     nuscenes_dataset = None
     cached_scene: ViewerPlayback | None = None
@@ -69,11 +67,9 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
         def replay_source(self, name: str | None) -> ViewerPlayback | None:
             nonlocal cached_source
             if recordings_root is None:
-                raise FileNotFoundError("Recording selection requires replay mode")
+                raise FileNotFoundError("Recording library is unavailable")
             folders = completed_recordings(recordings_root)
             if name is None:
-                if initial_recording and (initial_recording / RECORDING_VERSION / "scene.json").is_file():
-                    return playback
                 if not folders:
                     return None
                 name = folders[0].name
@@ -115,15 +111,15 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             origin = self.headers.get("Origin")
             return self.host_allowed() and (not origin or origin == f"http://{self.headers['Host']}")
 
-        def change_live_feed(self, request, change: Callable[[str], None] | None) -> None:
-            source = parse_qs(request.query).get("source", [mode])[0]
+        def change_live_feed(self, request, change: Callable[[], None] | None) -> None:
+            source = parse_qs(request.query).get("source", [None])[0]
             if not self.local_action_allowed():
                 self.json_response(403, {"error": "Live capture controls require the local viewer"})
             elif change is None or source != "live":
                 self.json_response(404, {"error": "Live source is unavailable"})
             else:
                 try:
-                    change(source)
+                    change()
                 except ValueError as error:
                     self.json_response(409, {"error": str(error)})
                 else:
@@ -212,7 +208,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
             request = urlsplit(self.path)
             query = parse_qs(request.query)
             name = query.get("recording", [None])[0]
-            selected_mode = query.get("source", ["replay" if name else mode])[0]
+            selected_mode = query.get("source", ["replay"])[0]
             if selected_mode not in ("nuscenes", "replay", "live"):
                 self.json_response(400, {"error": "Unknown source"})
                 return
@@ -230,14 +226,14 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     recording = selected_path.name if selected_mode == "replay" and selected_path else None
                     managed = (selected_path is not None and recordings_root is not None
                                and selected_path.parent == recordings_root.resolve() and recording in recordings)
-                    use_start = selected_mode == mode and not query.get("scene") and not name
+                    use_start = selected_mode == "replay" and not name
                     info = dict(live=live, source=selected_mode, scene=selected_mode if live else scene,
                                 count=0, start=0, fps=fps, recordings=recordings,
                                 recording_controls=live and start_recording is not None,
                                 recording_active=bool(live and is_recording and is_recording()),
                                 download_recording=recording is not None, delete_recording=managed,
                                 recording=recording if managed else None,
-                                initial_recording=recording if not managed else None, reload_id=reload_id)
+                                reload_id=reload_id)
                     if source is not None:
                         first_us, last_us = source.time_bounds_us()
                         info.update(scene=source.scene, count=source.total_frames, duration_us=last_us - first_us)
@@ -262,7 +258,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     else:
                         self.send_recording(source.dataset)
             elif request.path == "/api/latest" and live:
-                feed = live_feed(selected_mode) if live_feed else preview
+                feed = live_feed() if live_feed else preview
                 if feed is None:
                     self.json_response(200, dict(sequence=0, age=None, ended=True, error=None))
                     return
@@ -362,10 +358,10 @@ class WebViewer:
 
     def __init__(self, playback: ViewerPlayback | None, scene: str, start_frame: int = 0, *,
                  port: int, max_range_m: float | None, fps: float, recordings_root: Path | None = None,
-                 mode: str = "live", load_nuscenes: Callable | None = None,
-                 live_feed: Callable[[str], WebPreview | None] | None = None,
-                 start_live_feed: Callable[[str], None] | None = None,
-                 stop_live_feed: Callable[[str], None] | None = None,
+                 load_nuscenes: Callable | None = None,
+                 live_feed: Callable[[], WebPreview | None] | None = None,
+                 start_live_feed: Callable[[], None] | None = None,
+                 stop_live_feed: Callable[[], None] | None = None,
                  start_recording: Callable[[], None] | None = None,
                  stop_recording: Callable[[], str] | None = None,
                  is_recording: Callable[[], bool] | None = None,
@@ -378,7 +374,6 @@ class WebViewer:
         self.max_range_m = max_range_m
         self.fps = fps
         self.recordings_root = recordings_root
-        self.mode = mode
         self.load_nuscenes = load_nuscenes
         self.live_feed = live_feed
         self.start_live_feed = start_live_feed
@@ -398,10 +393,10 @@ class WebViewer:
         self.preview.finish(error)
 
     def run(self) -> None:
-        """Serve the configured source on the calling thread until interrupted."""
+        """Serve browser requests on the calling thread until interrupted."""
         handler = make_handler(self.preview, self.playback, self.scene, self.start_frame,
                                max_range_m=self.max_range_m, fps=self.fps,
-                               recordings_root=self.recordings_root, mode=self.mode,
+                               recordings_root=self.recordings_root,
                                load_nuscenes=self.load_nuscenes, live_feed=self.live_feed,
                                start_live_feed=self.start_live_feed, stop_live_feed=self.stop_live_feed,
                                start_recording=self.start_recording, stop_recording=self.stop_recording,

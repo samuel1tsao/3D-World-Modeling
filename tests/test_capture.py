@@ -1,6 +1,7 @@
 import asyncio
 import threading
 import unittest
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -28,7 +29,8 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
                 patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera) as opened, \
                 patch("world_model.__main__.assemble_sensor_frames", wraps=assemble_sensor_frames) as assemble:
-            frames = [frame async for frame in live_sensor_frames(count=2)]
+            async with aclosing(live_sensor_frames()) as stream:
+                frames = [await anext(stream), await anext(stream)]
         self.assertEqual(assemble.call_args.kwargs["active_channels"], {"camera"})
         opened.assert_called_once()
         camera.open.assert_called_once()

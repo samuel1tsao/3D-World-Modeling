@@ -29,8 +29,9 @@ class LivePreviewTests(unittest.TestCase):
                     return json.load(response)
 
             try:
-                self.assertEqual(get("viewer")["scene"], "live")
-                get("live", method="POST")
+                self.assertEqual(get("viewer")["source"], "replay")
+                self.assertEqual(get("viewer?source=live")["scene"], "live")
+                get("live?source=live", method="POST")
                 check(get)
             finally:
                 server.shutdown()
@@ -38,13 +39,32 @@ class LivePreviewTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as root,
-            patch.multiple(app.config, RECORDINGS_ROOT=Path(root), WEB_SOURCE="live", WEB_PORT=0),
+            patch.multiple(app.config, RECORDINGS_ROOT=Path(root), WEB_PORT=0),
             patch.object(HTTPServer, "serve_forever", interact),
-            patch.object(app, "NuScenesRecorder") as recorder,
         ):
             app.main(model=model)
-            recorder.assert_not_called()
             self.assertEqual(len(list(Path(root).iterdir())), recordings)
+
+    def test_live_capture_requires_explicit_source(self):
+        def interact(server):
+            server.timeout = 3
+            worker = threading.Thread(target=server.handle_request)
+            worker.start()
+            try:
+                request = Request(f"http://127.0.0.1:{server.server_port}/api/live", method="POST")
+                with self.assertRaises(HTTPError) as failure:
+                    urlopen(request, timeout=3)
+                self.assertEqual(failure.exception.code, 404)
+            finally:
+                worker.join(4)
+
+        with (
+            patch.object(app.config, "WEB_PORT", 0),
+            patch.object(HTTPServer, "serve_forever", interact),
+            patch.object(app.live_source, "read_camera") as camera,
+        ):
+            app.main()
+            camera.assert_not_called()
 
     def test_recording_stops_drains_and_opens_from_saved_recordings(self):
         async def camera_readings():
@@ -75,7 +95,7 @@ class LivePreviewTests(unittest.TestCase):
     def wait_for(self, get, condition):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            result = get("latest")
+            result = get("latest?source=live")
             if condition(result):
                 return result
             time.sleep(.02)
@@ -83,7 +103,7 @@ class LivePreviewTests(unittest.TestCase):
 
     def test_live_advances_then_keeps_last_frame(self):
         def check(get):
-            self.assertTrue(get("viewer")["live"])
+            self.assertTrue(get("viewer?source=live")["live"])
             last = self.wait_for(get, lambda result: result["ended"])
             self.assertIsNone(last["error"])
             self.assertEqual(last["sequence"], 2)
@@ -91,7 +111,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(last["lidar"], [])
             self.assertEqual(last["radar"], [])
             self.assertTrue(last["image"])
-            self.assertNotIn("image", get("latest?since=2"))
+            self.assertNotIn("image", get("latest?source=live&since=2"))
 
         with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(2)):
             self.run_preview(check)
@@ -218,7 +238,7 @@ class LivePreviewTests(unittest.TestCase):
                 closed.set()
 
         def check(get):
-            result = get("latest")
+            result = get("latest?source=live")
             self.assertFalse(result["ended"])
             self.assertEqual(result["sequence"], 0)
             self.assertNotIn("image", result)
@@ -246,7 +266,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(get("viewer?source=replay")["source"], "replay")
             get("live?source=live", method="DELETE")
             self.assertEqual(closed, [1])
-            self.assertTrue(get("latest")["ended"])
+            self.assertTrue(get("latest?source=live")["ended"])
             self.assertEqual(opened, [1])  # An in-flight poll can't restart capture.
 
             self.assertEqual(get("viewer?source=live")["source"], "live")

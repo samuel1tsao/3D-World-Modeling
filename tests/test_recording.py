@@ -20,6 +20,7 @@ from world_model.__main__ import run_capture
 from world_model.recording.recorder import (
     RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
 )
+from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from world_model.viewer.playback import ViewerPlayback
 
@@ -34,9 +35,9 @@ class RecordingFolderTests(unittest.TestCase):
             runs = []
             for count in (2, 1):
                 with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(count)):
-                    with patch.multiple(app.config, STARTUP="capture_live", RECORD_LIVE=True,
-                                        CAPTURE_COUNT=count, RECORDINGS_ROOT=root):
-                        app.main()
+                    recorder = WebcamRecorder(root)
+                    asyncio.run(run_capture(app.live_sensor_frames(), recorder.write_sensor_frame))
+                    recorder.finish()
                 runs.append(latest_recording(root))
 
             self.assertNotEqual(*runs)
@@ -49,19 +50,6 @@ class RecordingFolderTests(unittest.TestCase):
                 self.assertEqual(frame.radar_points_xyz_m.shape, (0, 3))
                 self.assertEqual(frame.lidar_points_xyz_m.shape, (0, 3))
             self.assertEqual(set(root.iterdir()), set(runs))
-
-    def test_live_recording_requires_bounded_capture(self):
-        with patch.multiple(app.config, STARTUP="capture_live", RECORD_LIVE=True, CAPTURE_COUNT=None):
-            with self.assertRaisesRegex(ValueError, "finite CAPTURE_COUNT"):
-                app.main()
-
-    def test_live_capture_does_not_create_a_recording(self):
-        with tempfile.TemporaryDirectory() as folder, patch.multiple(
-            app.config, STARTUP="capture_live", RECORDINGS_ROOT=Path(folder), CAPTURE_COUNT=1,
-        ):
-            with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
-                app.main()
-            self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_same_second_captures_and_unfinished_runs(self):
         with tempfile.TemporaryDirectory() as folder, patch("world_model.recording.recorder.datetime") as clock:
@@ -125,15 +113,21 @@ class RecordingTests(unittest.TestCase):
             self.assertIsNone(actual.radar_velocity_xyz_mps)
             self.assertIsNone(actual.lidar_intensity)
 
-    def test_ide_capture_twice_and_replay_latest(self):
+    def test_website_opens_latest_of_two_pipeline_recordings(self):
+        source = load_nuscenes_dataset(ROOT)
+        scene = "scene-0103"
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
-            app.config, STARTUP="capture_nuscenes", CAPTURE_COUNT=2, RECORDINGS_ROOT=Path(folder),
-            WEB_PORT=0, NUSCENES_SCENE="scene-0103",
+            app.config, RECORDINGS_ROOT=Path(folder), WEB_PORT=0,
         ):
-            app.main()
-            first = latest_recording(Path(folder))
-            app.main()
-            second = latest_recording(Path(folder))
+            def record():
+                recorder = NuScenesRecorder(source_dataset=source, source_scene=scene, recording_root=Path(folder))
+                frames = read_nuscenes_frames(source, scene, 2)
+                asyncio.run(run_capture(frames, recorder.write_sensor_frame))
+                recorder.finish()
+                return latest_recording(Path(folder))
+
+            first = record()
+            second = record()
             self.assertNotEqual(first, second)
             self.assertRegex(second.name, r"^\d{4}_\d{2}_\d{2}_\d{6}(_\d+)?$")
 
@@ -153,7 +147,7 @@ class RecordingTests(unittest.TestCase):
                     else:
                         self.assertIsNone(result["ground_truth_boxes"])
 
-            with patch.object(app.config, "STARTUP", "web"), patch.object(HTTPServer, "serve_forever", interact):
+            with patch.object(HTTPServer, "serve_forever", interact):
                 app.main()
             self.assertEqual(set(Path(folder).iterdir()), {first, second})
 

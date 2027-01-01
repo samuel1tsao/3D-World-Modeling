@@ -81,13 +81,15 @@ Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) and keep the terminal open
 
 ## Architecture
 
-One pipeline handles every source and viewer. Dashed arrows show startup/ownership; solid arrows show data flow.
+The website uses the same frame pipeline for all three sources. Dashed arrows show startup/ownership; solid arrows show data flow.
 
 ```mermaid
 flowchart TB
     Config[config.py] -. startup defaults .-> Main[main]
-    Main -. starts website .-> V
-    Main -. starts background worker .-> C[run_capture]
+    Main -. configures .-> Session[run_web_viewer]
+    Session -. starts website .-> V[WebViewer]
+    V -. user selects source .-> N & L
+    Session -. starts background worker .-> C[run_capture]
     C -. starts background tasks .-> P & R & M
 
     subgraph Sources["Data Sources (choose one)"]
@@ -98,14 +100,14 @@ flowchart TB
     N & L --> P[publish_sensor_frames]
     P -->|SensorFrame| B[FrameBus]
 
-    B -->|Ordered queue<br/>cap: 100| R[Recorder consumer]
-    R --> Out[Frame log & nuScenes export]
+    B -->|While recording<br/>ordered queue, cap 100| R[Recorder consumer]
+    R --> Out[Saved recording]
 
     B -->|Latest frame only| M[ModelConsumer.run]
     M -->|No labels, worker thread| I[ModelInference.predict]
     I -->|Predicted Scene| W[WorldBuilder.build]
     M -->|Original frame + labels| W
-    W -->|Scene + SensorFrame| V[Viewer or headless consumer]
+    W -->|Scene + SensorFrame| V
 ```
 
 [run_capture](world_model/__main__.py) subscribes active consumers before starting the [publisher](world_model/pipeline/publisher.py). Each consumer runs as an asyncio task; [ModelConsumer](world_model/models/consumer.py) runs inference and [WorldBuilder](world_model/world/builder.py) sequentially on a worker thread, while the [recorder](world_model/recording/consumer.py) writes on its own worker call. When a finite source ends, the bus closes and capture waits for active queues to drain.
@@ -192,26 +194,28 @@ model = load_yolo_metric_depth(weights / "yolo11n.pt")
 
 Call `model.predict(frame)` with a calibrated `SensorFrame`. The model uses the median valid depth near each detection's center to place a box in rig coordinates. Box sizes are class averages and headings face forward. An empty scene means no detection produced a usable box.
 
-### Viewer connection (Matplotlib & Web)
+### Website and stored frame requests
 
 ```mermaid
 sequenceDiagram
-    participant App as main
-    participant UI as WebViewer or MatplotlibViewer
+    participant App as run_web_viewer
+    participant UI as WebViewer
+    participant Browser
     participant Replay as ViewerPlayback
     participant Capture as run_capture
 
     App->>Capture: Start background worker
     App->>UI: Run on main thread
+    Browser->>UI: Select frame 12
     UI->>Replay: Request frame 12
     Replay->>Capture: Yield SensorFrame 12
     Capture->>UI: receive_scene(Scene 12, SensorFrame 12, elapsed)
-    UI->>UI: Render matching result
-    UI-->>App: Return on close
+    UI-->>Browser: Return matching image and scene
+    UI-->>App: Return on server shutdown
     App->>Capture: Cancel reads & join worker
 ```
 
-- Both [MatplotlibViewer](world_model/viewer/matplotlib_viewer.py) and [WebViewer](world_model/viewer/web_viewer.py) implement [Viewer](world_model/viewer/viewer_interface.py). A finite source or error calls `finish` so the browser shows stream status and the last result.
+- [WebViewer](world_model/viewer/web_viewer.py) serves the website. [ViewerPlayback](world_model/viewer/playback.py) matches each loaded frame to its request so a late result cannot replace a newer one. A finite source or error calls `finish` so the browser shows stream status and the last result.
 - **Timing (monotonic server clock):** *Processing* measures worker dispatch + inference + world building. *Result age at server* measures time since the result reached `WebViewer`. Acquisition, queue wait, transfer, and browser rendering are excluded.
 - **Web live preview:** [WebPreview](world_model/viewer/web_preview.py) keeps only the latest complete pair, polls at `FPS` (default 2 Hz), and skips unchanged frames.
 - In **Live sensors**, select **Record**, then **Stop** to finish the run. The preview briefly reconnects at each transition. The recorder drains its queue before the clip appears under **Saved recordings**.
@@ -256,6 +260,8 @@ Edit [world_model/config.py](world_model/config.py) and restart for persistent c
 | `RECORDINGS_ROOT` | `recorder/` | `WORLD_MODEL_RECORDINGS_ROOT` |
 | `WEIGHTS_ROOT` | `data/weights/` | `WORLD_MODEL_WEIGHTS_ROOT` |
 
-`WEB_SOURCE` sets the initial source (`replay`, `nuscenes` or `live`). `NUSCENES_SCENE` and `START_FRAME` set the initial scene and zero-based frame. The browser controls subsequent changes.
+`NUSCENES_SCENE` selects the first scene shown when you open nuScenes. `START_FRAME` sets the zero-based starting frame for the latest recording. Select a different source, scene, recording or frame in the website.
 
-For existing IDE workflows, `STARTUP` also accepts `matplotlib` (nuScenes), `synthetic`, `capture_nuscenes` and `capture_live`. Set `CAPTURE_COUNT` to bound headless capture. Headless webcam recording requires `RECORD_LIVE = True` and a positive frame count. Return `STARTUP` to `web` to browse completed runs.
+The application always starts the website. Open the base URL to see **Saved recordings**. Select **Live sensors** to open the camera, then **Record** to start saving frames. The exploration notebooks still use Matplotlib for plots.
+
+For pipeline tests, call `run_capture(frames, write_sensor_frame=recorder.write_sensor_frame)` from an async test and await it before calling `recorder.finish()`. The input stream controls how many frames are delivered. See [the recording tests](tests/test_recording.py) for a two-run example that opens the latest recording through the website.

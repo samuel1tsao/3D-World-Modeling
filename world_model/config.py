@@ -17,13 +17,7 @@ MAX_RANGE_M = 45.0  # Set to None to disable cropping.
 LIDAR_STRIDE = 4
 FPS = 2.0
 
-# Website startup. The browser can change source, scene, frame and model.
-WEB_SOURCE = "replay"  # Saved recordings, including an empty library.
+# Dataset, display and recording defaults
 NUSCENES_SCENE = "scene-0061"
 START_FRAME = 0
 RECORDER_CAPACITY = 100
-
-# Existing offline IDE workflows. Website controls do not use these capture limits.
-STARTUP = "web"  # web, matplotlib, synthetic, capture_nuscenes or capture_live
-CAPTURE_COUNT: int | None = None
-RECORD_LIVE = False  # Requires a finite CAPTURE_COUNT.

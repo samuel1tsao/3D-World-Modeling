@@ -102,6 +102,9 @@ def sensor_record(dataset, sample, channel):
 
 
 def record_transform(record):
+    # Locally recorded calibrations include the original camera-time transform.
+    if "sensor_to_rig" in record:
+        return np.asarray(record["sensor_to_rig"])
     return transform_matrix(record["translation"], Quaternion(record["rotation"]))
 
 
@@ -133,8 +136,9 @@ def read_sensor_frame(dataset, scene, frame):
 
     # The radar speeds already account for the car's movement and cover two directions.
     radar_velocity = None
-    if radar_points is not None:
-        radar_velocity = np.column_stack((radar_points[8:10].T, np.zeros(radar_points.shape[1])))
+    if radar_points is not None and radar.get("has_velocity", True):
+        vertical = radar.get("velocity_z_mps", np.zeros(radar_points.shape[1]))
+        radar_velocity = np.column_stack((radar_points[8:10].T, vertical))
         radar_velocity = radar_velocity @ sensor_to_rig["radar"][:3, :3].T
     image_path = Path(dataset.get_sample_data_path(camera["token"]))
     annotations = read_frame_annotations(dataset, scene, sample["token"])
@@ -158,7 +162,7 @@ def read_sensor_frame(dataset, scene, frame):
             transform_points(lidar_points[:3].T, sensor_to_rig["lidar"])
             if lidar_points is not None else np.empty((0, 3))
         ),
-        lidar_intensity=lidar_points[3] if lidar_points is not None else None,
+        lidar_intensity=lidar_points[3] if lidar_points is not None and lidar.get("has_intensity", True) else None,
         radar_velocity_xyz_mps=radar_velocity,
     )
 

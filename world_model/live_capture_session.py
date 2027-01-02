@@ -4,7 +4,7 @@ from pathlib import Path
 
 from world_model.models import ModelInference
 from world_model.pipeline.frame_pipeline import start_frame_pipeline_in_thread
-from world_model.recording.webcam_recorder import WebcamRecorder
+from world_model.recording.recording_consumer import RecordingConsumer
 from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.user_interface.web_preview import WebPreview
 from world_model.world.world_builder import WorldBuilder
@@ -20,21 +20,20 @@ class LiveCaptureSession:
         self._recordings_root = recordings_root
         self._recording_interval_s = recording_interval_s
         self._worker = ExitStack()
-        self._recorder: WebcamRecorder | None = None
+        self._recorder: RecordingConsumer | None = None
         self.preview: WebPreview | None = None
 
     @property
     def is_recording(self) -> bool:
         return self._recorder is not None
 
-    def _start_pipeline(self, recorder: WebcamRecorder | None = None) -> None:
+    def _start_pipeline(self, recorder: RecordingConsumer | None = None) -> None:
         """Open one camera stream. Only a recording pipeline needs to drain writes on exit."""
         preview = WebPreview()
         self._worker.enter_context(start_frame_pipeline_in_thread(
             preview, live_sensor_frames(), self._builder, self._model,
-            write_sensor_frame=recorder.write_sensor_frame if recorder else None,
+            recorder=recorder,
             recording_interval_s=self._recording_interval_s,
-            drain_on_close=recorder is not None,
         ))
         self.preview = preview
         self._recorder = recorder
@@ -55,7 +54,7 @@ class LiveCaptureSession:
             raise ValueError("Start the live camera before recording")
 
         # Reserve the folder before interrupting preview, then release the camera before reopening it.
-        recorder = WebcamRecorder(self._recordings_root)
+        recorder = RecordingConsumer(self._recordings_root)
         self.close()
         self._start_pipeline(recorder)
 

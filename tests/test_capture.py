@@ -14,7 +14,7 @@ from world_model.adapters import SensorFrame
 from world_model.world.world_builder import WorldBuilder
 from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames
-from tests.sensor_fixtures import camera_image, mock_sensor_readings
+from tests.sensor_fixtures import RecordingProbe, camera_image, mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
 
 
@@ -99,7 +99,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mock_capture(self):
         recorded, scenes = [], []
-        await run_capture(assemble_sensor_frames(mock_sensor_readings(1)), recorded.append, scenes.append)
+        await run_capture(assemble_sensor_frames(mock_sensor_readings(1)), RecordingProbe(recorded.append), scenes.append)
         frame, = recorded
         self.assertIsInstance(frame, SensorFrame)
         self.assertEqual(scenes[0].frame_id, frame.frame_id)
@@ -166,7 +166,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
                 timeout.set()
 
         frames = assemble_sensor_frames(source(), timeout_s=.02, report=report)
-        task = asyncio.create_task(run_capture(frames, self.fail, self.fail))
+        task = asyncio.create_task(run_capture(frames, RecordingProbe(self.fail), self.fail))
         await asyncio.wait_for(timeout.wait(), 2)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -194,7 +194,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(recorded_all.wait(2))
                 return super().build(frame, predictions)
 
-        skipped = await run_capture(source(), record, scenes.append, builder=SlowBuilder())
+        skipped = await run_capture(source(), RecordingProbe(record), scenes.append, builder=SlowBuilder())
         self.assertEqual(skipped, 1)
         self.assertEqual(recorded, [first.frame_id, "second", "third"])
         self.assertEqual([world.frame_id for world in scenes], [first.frame_id, "third"])
@@ -220,7 +220,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             if frame.frame_id == second.frame_id:
                 predicted_second.set()
 
-        await run_capture(source(), slow_write, model=Mock(predict=predict))
+        await run_capture(source(), RecordingProbe(slow_write), model=Mock(predict=predict))
         self.assertEqual(recorded, [first.frame_id, second.frame_id])
 
     async def test_source_error_drains_frames(self):
@@ -230,7 +230,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
 
         recorded, scenes = [], []
         with self.assertRaisesRegex(OSError, "disconnected"):
-            await run_capture(source(), recorded.append, scenes.append)
+            await run_capture(source(), RecordingProbe(recorded.append), scenes.append)
         self.assertEqual(recorded[0].frame_id, scenes[0].frame_id)
 
     async def test_failed_writer_stops_idle_source(self):
@@ -242,7 +242,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             raise OSError("disk full")
 
         with self.assertRaises(ExceptionGroup) as raised:
-            await asyncio.wait_for(run_capture(source(), fail_write, lambda scene: None), 2)
+            await asyncio.wait_for(run_capture(source(), RecordingProbe(fail_write), lambda scene: None), 2)
         self.assertIsInstance(raised.exception.exceptions[0], OSError)
 
     async def test_recorder_overflow_drains_accepted_frames_and_fails(self):
@@ -266,6 +266,6 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
         with self.assertRaises(ExceptionGroup) as raised:
-            await run_capture(source(), slow_write, lambda scene: None, recorder_capacity=1)
+            await run_capture(source(), RecordingProbe(slow_write), lambda scene: None, recorder_capacity=1)
         self.assertIsInstance(raised.exception.exceptions[0], BufferError)
         self.assertEqual(recorded, [first.frame_id, "queued"])

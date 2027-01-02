@@ -12,7 +12,7 @@ from world_model.world.world_builder import WorldBuilder
 from world_model.geometry.transforms import camera_pose_in_rig, project_points
 from world_model.models import BEVFormer, ImageDetection, YoloLidar
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from tests.sensor_fixtures import mock_sensor_readings
+from tests.sensor_fixtures import RecordingProbe, mock_sensor_readings
 
 
 class PredictionTests(unittest.IsolatedAsyncioTestCase):
@@ -26,7 +26,7 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
         async def frames():
             yield self.frame
 
-        await run_capture(frames(), self.recorded.append, self.scenes.append, model=model, **options)
+        await run_capture(frames(), RecordingProbe(self.recorded.append), self.scenes.append, model=model, **options)
 
     async def test_image_results_keep_relative_depth_out_of_metric_scene(self):
         images = []
@@ -97,7 +97,7 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
         receiver = Mock()
-        await run_capture(frames(), record, self.scenes.append, receiver=receiver, model=BEVFormer(predict))
+        await run_capture(frames(), RecordingProbe(record), self.scenes.append, receiver=receiver, model=BEVFormer(predict))
         pairs = [(scene.frame_id, frame.frame_id) for scene, frame, _ in
                  (call.args for call in receiver.receive_scene.call_args_list)]
         self.assertEqual(pairs, [("first", "first"), ("last", "last")])

@@ -13,7 +13,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from world_model import Box3D, Scene, __main__ as app
-from tests.sensor_fixtures import mock_camera_readings
+from tests.sensor_fixtures import mock_camera_readings, mock_sensor_readings
+from world_model.sensors.frame_assembly import assemble_sensor_frames
 
 
 class LivePreviewTests(unittest.TestCase):
@@ -45,6 +46,27 @@ class LivePreviewTests(unittest.TestCase):
         ):
             app.main(model=model)
             self.assertEqual(len(list(Path(root).iterdir())), recordings)
+
+    def test_live_recording_replays_all_assembled_sensors(self):
+        async def frames():
+            async for frame in assemble_sensor_frames(mock_sensor_readings(1)):
+                yield frame
+            await asyncio.Event().wait()
+
+        def check(get):
+            for _ in range(2):
+                self.wait_for(get, lambda frame: frame.get("image"))
+                get("live-recording", method="POST")
+                live = self.wait_for(get, lambda frame: frame.get("image") and frame["recording_active"])
+                saved = get("live-recording", method="DELETE")["saved_recording"]
+                replay = get(f"frame?source=replay&recording={saved}&index=0")
+                self.assertEqual(replay["timestamps"], {"camera": 0, "radar": 3000, "lidar": 8000})
+                for key in ("radar", "lidar"):
+                    self.assertTrue(replay[key])
+                    self.assertEqual(replay[key], live[key])
+
+        with patch("world_model.live_capture_session.live_sensor_frames", frames):
+            self.run_preview(check, recordings=2)
 
     def test_live_capture_requires_explicit_source(self):
         def interact(server):
@@ -95,7 +117,7 @@ class LivePreviewTests(unittest.TestCase):
             self.wait_for(get, lambda frame: frame.get("image"))
             get("live-recording", method="POST")
             self.wait_for(get, lambda frame: frame.get("image") and frame["recording_active"])
-            with patch("world_model.recording.webcam_recorder.WebcamRecorder.finish", side_effect=OSError("disk full")):
+            with patch("world_model.recording.recording_consumer.RecordingConsumer.finish", side_effect=OSError("disk full")):
                 with self.assertRaises(HTTPError) as failure:
                     get("live-recording", method="DELETE")
             self.assertEqual(failure.exception.code, 500)
@@ -123,7 +145,7 @@ class LivePreviewTests(unittest.TestCase):
             # Return while recording so the application has to shut down the active pipeline.
 
         with patch("world_model.sensors.webcam_source.read_camera", camera_readings), \
-                patch("world_model.recording.webcam_recorder.WebcamRecorder.finish") as finish:
+                patch("world_model.recording.recording_consumer.RecordingConsumer.finish") as finish:
             self.run_preview(check, recordings=1)
         finish.assert_not_called()
         self.assertEqual(events, ["open", "close", "open", "close"])

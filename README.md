@@ -106,8 +106,8 @@ flowchart TB
     N & L --> P[publish_sensor_frames]
     P -->|SensorFrame| B[FrameBus]
 
-    B -->|Recording subscription<br/>ordered queue, capacity 100| R[write_sensor_frames]
-    R --> Out[Saved recording]
+    B -->|Recording subscription<br/>ordered queue, capacity 100| R[RecordingConsumer.run]
+    R --> Out[Sensor files]
 
     B -->|Inference subscription<br/>latest frame only| M[InferenceConsumer.run]
     M -->|No labels, worker thread| I[ActiveModel.predict]
@@ -127,7 +127,7 @@ flowchart TB
 
 ### Frame distribution
 
-[run_capture](world_model/pipeline/frame_pipeline.py) creates one frame bus per pipeline and starts the publisher and consumers as separate asyncio tasks. It subscribes inference on every run and recording only when a writer is supplied.
+[run_capture](world_model/pipeline/frame_pipeline.py) creates one frame bus per pipeline and starts the publisher and consumers as separate asyncio tasks. It subscribes inference on every run and recording only when a recorder is supplied.
 
 1. The [frame publisher](world_model/pipeline/frame_publisher.py) reads complete `SensorFrame` objects from the source and calls `FrameBus.publish()`.
 2. The [frame bus](world_model/pipeline/frame_bus.py) puts a reference to the same frame in each eligible queue without waiting for processing. Each consumer reads its own `FrameSubscription` with `async for frame in subscription`.
@@ -308,18 +308,29 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Live[LiveCaptureSession] -. creates on Record .-> Webcam[WebcamRecorder]
-    Test[Dataset copy in pipeline tests] -. creates .-> Copy[NuScenesRecorder]
-    Consumer[write_sensor_frames] -->|Live frame| Webcam
-    Consumer -->|Dataset frame| Copy
-    Webcam & Copy -->|finish after writes drain| Tables[publish_recording_tables]
-    Tables --> Library[Completed recordings]
+    Live[LiveCaptureSession] -. Record creates .-> Consumer[RecordingConsumer]
+    Pipeline[run_capture] -. starts background task .-> Consumer
+    Bus[FrameBus] -->|Ordered SensorFrame queue| Consumer
+    Consumer -->|One worker write per frame| Files[Sensor files]
+    Live -. Stop waits for drain .-> Finish[RecordingConsumer.finish]
+    Finish -->|Publish linked tables| Library[Completed recordings]
+    Files --> Library
     Library --> Reader[RecordedSceneReader]
 ```
 
-- **Live sensors** uses [WebcamRecorder](world_model/recording/webcam_recorder.py) to write each selected MJPEG packet as a separate JPEG with placeholder identity poses and a blank map.
-- **Dataset copy tests** use [NuScenesRecorder](world_model/recording/nuscenes_recorder.py) to copy the original front camera, front radar, roof LiDAR, calibration, poses and maps. The copy omits annotations and intermediate sweeps. Browsing nuScenes or saved recordings on the website is read-only.
-- The [recording library](world_model/recording/recording_library.py) reserves timestamped folders and lists or deletes completed runs. Both writers use [nuScenes table helpers](world_model/recording/nuscenes_recorder.py) to link records and publish the completed `v1.0-test/` folder in one rename. Interrupted writes stay out of the library.
+[RecordingConsumer](world_model/recording/recording_consumer.py) saves each accepted frame independently of inference. It needs only the assembled frame, so the same code handles the live camera, simulated sensors and nuScenes frames in tests. The current live driver supports a webcam. Browsing nuScenes and saved recordings stays read-only.
+
+| Sensor | What a recording contains |
+| --- | --- |
+| Camera | Original JPEG or PNG bytes, image dimensions and intrinsics |
+| LiDAR | Sensor-space XYZ and optional intensity in nuScenes float32 binary format |
+| Radar | Sensor-space XYZ and optional compensated velocity in binary PCD format. Sample metadata preserves vertical velocity when present. |
+
+Each sample keeps its ID, reference time, calibration version and per-sensor timestamps and transforms. A timestamp distinguishes an empty scan from an absent sensor. Each sensor links to its own previous and next capture. For example, if only frames 1 and 3 contain radar, the first radar record links directly to the third frame's radar record.
+
+The recording represents the measurements in `SensorFrame`. It excludes labels and predictions. The frame already aligns sensors to the camera-time rig, so the export uses identity vehicle poses and a blank map. Source-only fields such as LiDAR ring numbers and radar quality flags use placeholder values. Replay restores missing intensity and velocity as `None`.
+
+On **Stop**, the session closes the source, waits for queued writes and calls `finish()`. The [recording library](world_model/recording/recording_library.py) lists a run only after the complete `v1.0-test/` directory is published. Failed or interrupted writes stay out of the library.
 
 ### Website controls
 
@@ -347,4 +358,15 @@ Edit [world_model/config.py](world_model/config.py) and restart for persistent c
 
 The application always starts the website. Open the base URL to see **Saved recordings**. Select **Live sensors** to open the camera, then **Record** to start saving frames. The exploration notebooks still use Matplotlib for plots.
 
-For pipeline tests, import `run_capture` from `world_model.pipeline.frame_pipeline`. Call `run_capture(frames, write_sensor_frame=recorder.write_sensor_frame)` from an async test and await it before calling `recorder.finish()`. The input stream controls how many frames are delivered. See [the recording tests](tests/test_recording.py) for a two-run example that opens the latest recording through the website.
+For pipeline tests, pass an asynchronous stream of assembled frames and an isolated recording root. Only call `finish()` after capture succeeds. See [the recording tests](tests/test_recording.py) for a two-run example that opens the latest recording through the website.
+
+```python
+from world_model.pipeline.frame_pipeline import run_capture
+from world_model.recording.recording_consumer import RecordingConsumer
+
+async def record_frames(frames, recording_root):
+    recorder = RecordingConsumer(recording_root)
+    await run_capture(frames, recorder=recorder)
+    recorder.finish()
+    return recorder.output
+```

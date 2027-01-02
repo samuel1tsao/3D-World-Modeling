@@ -17,9 +17,8 @@ from tests.sensor_fixtures import mock_camera_readings
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model import __main__ as app
 from world_model.pipeline.frame_pipeline import run_capture
-from world_model.recording.nuscenes_recorder import NuScenesRecorder
+from world_model.recording.recording_consumer import RecordingConsumer
 from world_model.recording.recording_library import RECORDING_VERSION, create_recording_directory, latest_recording
-from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.sensors.recorded_scene_reader import RecordedScene
 
@@ -28,22 +27,14 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
 class RecordingFolderTests(unittest.TestCase):
-    def test_dataset_copy_requires_one_destination(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "copy"
-            for paths in ({}, {"output": output, "recording_root": Path(folder)}):
-                with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "output or recording_root"):
-                    NuScenesRecorder(source_dataset=object(), **paths)
-            self.assertEqual(list(Path(folder).iterdir()), [])
-
     def test_live_recording_publishes_two_camera_only_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             runs = []
             for count in (2, 1):
                 with patch("world_model.sensors.webcam_source.read_camera", lambda: mock_camera_readings(count)):
-                    recorder = WebcamRecorder(root)
-                    asyncio.run(run_capture(live_sensor_frames(), recorder.write_sensor_frame))
+                    recorder = RecordingConsumer(root)
+                    asyncio.run(run_capture(live_sensor_frames(), recorder))
                     recorder.finish()
                 runs.append(latest_recording(root))
 
@@ -80,8 +71,8 @@ class RecordingTests(unittest.TestCase):
         scene = "scene-0061"
         expected = read_sensor_frame(source, scene, 0)
         with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "recording"
-            recorder = NuScenesRecorder(output, source_dataset=source, source_scene=scene)
+            recorder = RecordingConsumer(Path(folder), scene_name=scene)
+            output = recorder.output
             recorder.write_sensor_frame(expected)
             recorder.finish()
 
@@ -118,9 +109,9 @@ class RecordingTests(unittest.TestCase):
             app.config, RECORDINGS_ROOT=Path(folder), WEB_PORT=0,
         ):
             def record():
-                recorder = NuScenesRecorder(source_dataset=source, source_scene=scene, recording_root=Path(folder))
+                recorder = RecordingConsumer(Path(folder), scene_name=scene)
                 frames = RecordedScene(source, scene).read_frames(count=2)
-                asyncio.run(run_capture(frames, recorder.write_sensor_frame))
+                asyncio.run(run_capture(frames, recorder))
                 recorder.finish()
                 return latest_recording(Path(folder))
 
@@ -153,11 +144,11 @@ class RecordingTests(unittest.TestCase):
         source = load_nuscenes_dataset(ROOT)
         scene = "scene-0061"
         with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "recording"
-            recorder = NuScenesRecorder(output, source_dataset=source, source_scene=scene)
+            recorder = RecordingConsumer(Path(folder), scene_name=scene)
+            output = recorder.output
             scenes = []
             frames = RecordedScene(source, scene).read_frames(count=3)
-            asyncio.run(run_capture(frames, recorder.write_sensor_frame, scenes.append))
+            asyncio.run(run_capture(frames, recorder, scenes.append))
             recorder.finish()
 
             replay = load_nuscenes_dataset(output, "v1.0-test")
@@ -175,13 +166,10 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual(replay.get("sample", actual.frame_id)["next"], "")
             checks = (output / "validation.jsonl").read_text().splitlines()
             self.assertEqual([json.loads(line)["status"] for line in checks], ["accepted"] * 3)
-            with self.assertRaises(FileExistsError):
-                NuScenesRecorder(output, source_dataset=source, source_scene=scene)
-
-            failed_output = Path(folder) / "failed"
-            failed = NuScenesRecorder(failed_output, source_dataset=source, source_scene=scene)
-            with self.assertRaisesRegex(ValueError, "timestamp mismatch"):
-                failed.write_sensor_frame(replace(expected, reference_timestamp_us=0))
+            failed = RecordingConsumer(Path(folder), scene_name=scene)
+            failed_output = failed.output
+            with self.assertRaisesRegex(ValueError, "Missing radar"):
+                failed.write_sensor_frame(replace(expected, capture_timestamps_us={"camera": 0, "lidar": 0}))
             error = json.loads((failed_output / "validation.jsonl").read_text())
             self.assertEqual(error["sample_token"], expected.frame_id)
             self.assertEqual(error["status"], "failed")

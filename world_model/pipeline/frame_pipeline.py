@@ -14,14 +14,14 @@ from world_model.models import ModelInference
 from world_model.models.inference_consumer import InferenceConsumer
 from world_model.pipeline.frame_bus import FrameBus
 from world_model.pipeline.frame_publisher import publish_sensor_frames
-from world_model.recording.recording_consumer import write_sensor_frames
+from world_model.recording.recording_consumer import RecordingConsumer
 from world_model.pipeline.scene_receiver import SceneReceiver
 from world_model.world.world_builder import WorldBuilder
 
 
 async def run_capture(
     sensor_frames: AsyncIterable[SensorFrame],
-    write_sensor_frame: Callable[[SensorFrame], None] | None = None,
+    recorder: RecordingConsumer | None = None,
     handle_scene: Callable[[Scene], None] | None = None,
     *,
     receiver: SceneReceiver | None = None,
@@ -33,7 +33,7 @@ async def run_capture(
 ) -> int:
     """Publish frames until the source ends or capture stops, then drain accepted work.
 
-    A writer enables the recording queue. Return the number of frames skipped
+    A recorder enables the recording queue. Return the number of frames skipped
     by the inference subscription while it was busy.
     """
     bus = FrameBus()
@@ -47,11 +47,11 @@ async def run_capture(
             handle_scene(scene)
 
     async with asyncio.TaskGroup() as tasks:
-        if write_sensor_frame is not None:
+        if recorder is not None:
             recording_subscription = bus.subscribe(
                 "recorder", capacity=recorder_capacity, overflow="fail", min_interval_s=recording_interval_s,
             )
-            tasks.create_task(write_sensor_frames(recording_subscription, write_sensor_frame))
+            tasks.create_task(recorder.run(recording_subscription))
         tasks.create_task(inference_consumer.run(inference_subscription, deliver))
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
         if stop_capture is not None:
@@ -78,21 +78,20 @@ def start_frame_pipeline_in_thread(
     frames: AsyncIterable[SensorFrame],
     builder: WorldBuilder,
     model: ModelInference | None,
-    write_sensor_frame: Callable[[SensorFrame], None] | None = None,
+    recorder: RecordingConsumer | None = None,
     *,
     recording_interval_s: float = 0,
-    drain_on_close: bool = False,
 ) -> Iterator[None]:
     """Start run_capture on a dedicated thread and join it when the context exits.
 
     Live recording stops the publisher first so queued writes can finish.
     Preview and replay can cancel the whole pipeline immediately.
     """
-    stop_capture = asyncio.Event() if drain_on_close else None
+    stop_capture = asyncio.Event() if recorder is not None else None
 
     async def capture() -> None:
         try:
-            await run_capture(frames, write_sensor_frame, receiver=receiver, builder=builder, model=model,
+            await run_capture(frames, recorder, receiver=receiver, builder=builder, model=model,
                               recording_interval_s=recording_interval_s, stop_capture=stop_capture)
         except asyncio.CancelledError:
             return

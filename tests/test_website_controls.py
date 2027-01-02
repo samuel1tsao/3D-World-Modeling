@@ -24,7 +24,7 @@ from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.inference_consumer import InferenceConsumer
 from world_model.pipeline.frame_pipeline import run_capture
-from world_model.recording.nuscenes_recorder import NuScenesRecorder
+from world_model.recording.recording_consumer import RecordingConsumer
 from world_model.recording.recording_library import RECORDING_VERSION
 from world_model.sensors.recorded_scene_reader import RecordedScene
 from tests.sensor_fixtures import mock_camera_readings
@@ -131,9 +131,8 @@ class WebsiteControlsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, patch.object(HTTPServer, "serve_forever", interact), \
                 patch("world_model.models.model_loader.load_yolo_metric_depth", return_value=model):
-            output = Path(folder) / "2026_12_23_100001"
             source = load_nuscenes_dataset(ROOT)
-            recorder = NuScenesRecorder(output, source_dataset=source, source_scene="scene-0061")
+            recorder = RecordingConsumer(Path(folder), scene_name="scene-0061")
             recorder.write_sensor_frame(read_sensor_frame(source, "scene-0061", 0))
             recorder.finish()
             before = file_hashes(Path(folder))
@@ -144,19 +143,18 @@ class WebsiteControlsTests(unittest.TestCase):
     def test_web_sources_download_and_confirmed_deletion(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            output = root / "2026_12_23_100001"
-            older = root / "2026_12_23_100000"
-            (root / "2026_12_23_100002").mkdir()  # Capture has started but not finished.
             source = load_nuscenes_dataset(ROOT)
-            recorder = NuScenesRecorder(output, source_dataset=source, source_scene="scene-0061")
             scene = RecordedScene(source, "scene-0061")
-            asyncio.run(run_capture(scene.read_frames(count=3),
-                                    recorder.write_sensor_frame, lambda scene: None))
-            recorder.finish()
-            previous = NuScenesRecorder(older, source_dataset=source, source_scene="scene-0061")
-            asyncio.run(run_capture(scene.read_frames(count=1),
-                                    previous.write_sensor_frame))
-            previous.finish()
+
+            def record(count):
+                recorder = RecordingConsumer(root, scene_name=scene.name)
+                asyncio.run(run_capture(scene.read_frames(count=count), recorder))
+                recorder.finish()
+                return recorder.output
+
+            older = record(1)
+            output = record(3)
+            (root / "2026_12_23_100002").mkdir()  # Capture has started but not finished.
             before = file_hashes(output)
             older_before = file_hashes(older)
             dataset = load_nuscenes_dataset(output, RECORDING_VERSION)
@@ -294,7 +292,7 @@ class WebsiteControlsTests(unittest.TestCase):
                     thread.join()
 
             with patch.object(HTTPServer, "serve_forever", interact), \
-                    patch("world_model.pipeline.frame_pipeline.write_sensor_frames") as writer, \
+                    patch("world_model.recording.recording_consumer.RecordingConsumer.run") as writer, \
                     patch("world_model.sensors.webcam_source.read_camera", mock_camera_readings):
                 with patch.multiple(app.config, RECORDINGS_ROOT=root, WEB_PORT=0, START_FRAME=1,
                                     FPS=8, MAX_RANGE_M=30, LIDAR_STRIDE=3):

@@ -1,6 +1,7 @@
 # Repository guidance
 
 - Keep README.md current when changes affect the project's architecture, data flow, setup, or usage.
+- When moving or removing components, check imports, tests, notebooks, README diagrams and this package ownership table against the resulting file layout.
 - Lead architecture explanations with a compact Mermaid diagram. Show who starts each component, where data flows and which work runs in the background. Use short captions or tables for details the diagram leaves out.
 - Group related behavior into cohesive modules, classes and functions. Keep sensor delivery, sensor processing and UI responsibilities easy to follow independently.
 - Use consistent domain names in plans, code and diagrams. Explain non-obvious decisions and handoffs between background work and synchronous calls with short comments.
@@ -20,8 +21,9 @@
 | `world/` | Turn incoming frames into scene updates |
 | `geometry/` | Define scene objects and spatial transforms |
 | `models/` | Run inference and produce predictions |
-| `viewer/` | Handle user interaction and playback |
-| `rendering/` | Draw scenes |
+| `user_interface/` | Serve the website, handle controls and draw scenes in the browser |
+
+Matplotlib plots for exploration live outside the application in `notebooks/plot_sensor_scene.py`.
 
 ## Recording and viewer contracts
 

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from world_model.adapters import SensorFrame, load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model.adapters.sensor_frames import resolve_scene
-from world_model.recording.recorder import RECORDING_VERSION, completed_recordings
+from world_model.recording.recording_library import RECORDING_VERSION, completed_recordings
 
 if TYPE_CHECKING:
     from nuscenes.nuscenes import NuScenes

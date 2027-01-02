@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from world_model.recording.recorder import RECORDING_VERSION
+from world_model.recording.recording_library import RECORDING_VERSION
 from world_model.sensors.recorded_scene_reader import RecordedSceneReader
 
 

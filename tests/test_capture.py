@@ -11,7 +11,7 @@ import numpy as np
 
 from world_model.pipeline.frame_pipeline import run_capture
 from world_model.adapters import SensorFrame
-from world_model.world.builder import WorldBuilder
+from world_model.world.world_builder import WorldBuilder
 from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames
 from tests.sensor_fixtures import camera_image, mock_sensor_readings

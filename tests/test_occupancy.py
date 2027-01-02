@@ -4,12 +4,12 @@ from dataclasses import replace
 import numpy as np
 
 from world_model import Box3D, PointCloud, Scene
-from world_model.world.builder import WorldBuilder
+from world_model.world.world_builder import WorldBuilder
 from world_model.adapters import FrameAnnotations
 from world_model.models import ImageDetection, YoloLidar
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from tests.sensor_fixtures import mock_sensor_readings
-from world_model.world.occupancy import rasterize
+from world_model.world.occupancy_rasterizer import rasterize
 
 
 class GridTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class InferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(scene.occupancy_grid)
         self.assertIsNone(WorldBuilder(include_annotations=False).build(labelled, None).ground_truth_boxes)
         stale = replace(self.frame, annotations=FrameAnnotations("old", []))
-        with self.assertLogs("world_model.world.builder", level="WARNING"):
+        with self.assertLogs("world_model.world.world_builder", level="WARNING"):
             scene = builder.build(stale, Scene(frame_id=self.frame.frame_id))
         self.assertIsNone(scene.ground_truth_boxes)
         self.assertIsNotNone(scene.occupancy_grid)

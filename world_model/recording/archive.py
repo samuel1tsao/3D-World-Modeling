@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import BinaryIO
 from zipfile import ZipFile
 
-from .recorder import RECORDING_VERSION
+from .recording_library import RECORDING_VERSION
 
 
 def write_recording_zip(dataset, output: BinaryIO) -> None:

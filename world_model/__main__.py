@@ -21,7 +21,7 @@ from world_model.sensors.recorded_scene_reader import RecordedSceneReader
 from world_model.user_interface.frame_requests import FrameRequests
 from world_model.user_interface.web_server import serve_website
 from world_model.user_interface.website_controls import WebsiteControls
-from world_model.world.builder import WorldBuilder
+from world_model.world.world_builder import WorldBuilder
 
 
 def run_website(builder: WorldBuilder, model: ModelInference | None) -> None:

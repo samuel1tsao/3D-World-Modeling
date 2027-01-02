@@ -80,7 +80,7 @@ def load_nuscenes_dataset(data_root: str | Path = "data/nuscenes", version: str 
     if not (root / version / "sample.json").is_file():
         raise FileNotFoundError(
             f"nuScenes {version!r} not found at {root}. "
-            "Run the setup cell in notebooks/sensor_frame_exploration.ipynb or pass --data-root."
+            "Run the setup cell in notebooks/sensor_frame_exploration.ipynb or set WORLD_MODEL_NUSCENES_ROOT."
         )
     return NuScenes(version=version, dataroot=str(root), verbose=False)
 

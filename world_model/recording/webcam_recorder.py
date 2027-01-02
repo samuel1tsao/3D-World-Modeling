@@ -7,7 +7,8 @@ from PIL import Image
 from pyquaternion import Quaternion
 
 from world_model.adapters import SensorFrame
-from .recorder import create_recording_directory, link_sequence, publish_recording_tables
+from .nuscenes_recorder import link_sequence, publish_recording_tables
+from .recording_library import create_recording_directory
 
 
 class WebcamRecorder:

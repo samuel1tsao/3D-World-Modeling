@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 from world_model import Scene
-from world_model.geometry.occupancy import OccupancyGrid
+from world_model.geometry.occupancy_grid import OccupancyGrid
 
 
 def rasterize(predictions: Scene, range_m: float, resolution_m: float) -> OccupancyGrid:

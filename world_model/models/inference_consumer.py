@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from world_model import Scene
 from world_model.adapters import SensorFrame
 from world_model.pipeline.frame_bus import FrameSubscription
-from world_model.world.builder import WorldBuilder
+from world_model.world.world_builder import WorldBuilder
 from .model_inference import ModelInference
 
 logger = logging.getLogger(__name__)

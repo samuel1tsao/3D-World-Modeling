@@ -24,10 +24,11 @@ from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.inference_consumer import InferenceConsumer
 from world_model.pipeline.frame_pipeline import run_capture
-from world_model.recording.recorder import NuScenesRecorder, RECORDING_VERSION
+from world_model.recording.nuscenes_recorder import NuScenesRecorder
+from world_model.recording.recording_library import RECORDING_VERSION
 from world_model.sensors.recorded_scene_reader import RecordedScene
 from tests.sensor_fixtures import mock_camera_readings
-from world_model.world.builder import WorldBuilder
+from world_model.world.world_builder import WorldBuilder
 
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"

@@ -15,8 +15,8 @@ from world_model.models.inference_consumer import InferenceConsumer
 from world_model.pipeline.frame_bus import FrameBus
 from world_model.pipeline.frame_publisher import publish_sensor_frames
 from world_model.recording.recording_consumer import write_sensor_frames
-from world_model.user_interface.scene_receiver import SceneReceiver
-from world_model.world.builder import WorldBuilder
+from world_model.pipeline.scene_receiver import SceneReceiver
+from world_model.world.world_builder import WorldBuilder
 
 
 async def run_capture(
@@ -24,7 +24,7 @@ async def run_capture(
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
     handle_scene: Callable[[Scene], None] | None = None,
     *,
-    viewer: SceneReceiver | None = None,
+    receiver: SceneReceiver | None = None,
     recorder_capacity: int = config.RECORDER_CAPACITY,
     recording_interval_s: float = 0,
     stop_capture: asyncio.Event | None = None,
@@ -41,8 +41,8 @@ async def run_capture(
     inference_consumer = InferenceConsumer(model=model, builder=builder)
 
     def deliver(scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
-        if viewer is not None:
-            viewer.receive_scene(scene, frame, processing_ms)
+        if receiver is not None:
+            receiver.receive_scene(scene, frame, processing_ms)
         if handle_scene is not None:
             handle_scene(scene)
 
@@ -92,12 +92,12 @@ def start_frame_pipeline_in_thread(
 
     async def capture() -> None:
         try:
-            await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model,
+            await run_capture(frames, write_sensor_frame, receiver=receiver, builder=builder, model=model,
                               recording_interval_s=recording_interval_s, stop_capture=stop_capture)
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            logging.exception("Viewer capture failed")
+            logging.exception("Frame pipeline failed")
             receiver.finish(exc)
         else:
             receiver.finish()
@@ -105,7 +105,7 @@ def start_frame_pipeline_in_thread(
     with asyncio.Runner() as runner:
         loop = runner.get_loop()
         task = loop.create_task(capture())
-        worker = threading.Thread(target=loop.run_until_complete, args=(task,), name="viewer-capture")
+        worker = threading.Thread(target=loop.run_until_complete, args=(task,), name="frame-pipeline")
         worker.start()
         try:
             yield

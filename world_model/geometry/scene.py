@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from .box import Box3D
 from .camera import Camera
 from .point_cloud import PointCloud
-from .occupancy import OccupancyGrid
+from .occupancy_grid import OccupancyGrid
 
 
 @dataclass(frozen=True)

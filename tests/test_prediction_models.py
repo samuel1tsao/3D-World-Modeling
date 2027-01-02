@@ -8,7 +8,7 @@ import numpy as np
 
 from world_model import Box3D, Scene
 from world_model.pipeline.frame_pipeline import run_capture
-from world_model.world.builder import WorldBuilder
+from world_model.world.world_builder import WorldBuilder
 from world_model.geometry.transforms import camera_pose_in_rig, project_points
 from world_model.models import BEVFormer, ImageDetection, YoloLidar
 from world_model.sensors.frame_assembly import assemble_sensor_frames
@@ -96,10 +96,10 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 release.set()
 
-        viewer = Mock()
-        await run_capture(frames(), record, self.scenes.append, viewer=viewer, model=BEVFormer(predict))
+        receiver = Mock()
+        await run_capture(frames(), record, self.scenes.append, receiver=receiver, model=BEVFormer(predict))
         pairs = [(scene.frame_id, frame.frame_id) for scene, frame, _ in
-                 (call.args for call in viewer.receive_scene.call_args_list)]
+                 (call.args for call in receiver.receive_scene.call_args_list)]
         self.assertEqual(pairs, [("first", "first"), ("last", "last")])
         self.assertEqual(self.recorded, ["first", "middle", "last"])
         self.assertEqual(self.scenes[-1].frame_id, "last")

@@ -6,7 +6,7 @@ from world_model import Scene
 from world_model.adapters import SensorFrame
 from world_model.live_capture_session import LiveCaptureSession
 from world_model.models import ActiveModel
-from world_model.recording.recorder import delete_completed_recording
+from world_model.recording.recording_library import delete_completed_recording
 from world_model.sensors.recorded_scene_reader import RecordedScene, RecordedSceneReader
 from .frame_requests import FrameRequests
 from .frame_response import frame_response

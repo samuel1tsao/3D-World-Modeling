@@ -1,66 +1,17 @@
-"""Log sensor frames and optionally save them in nuScenes format."""
+"""Copy nuScenes keyframes and publish tables for both recording paths."""
 import json
-import re
 import shutil
-from datetime import datetime
 from pathlib import Path
 
 from world_model.adapters.sensor_frames import SensorFrame, resolve_scene, sensor_record
 from .frame_log import log_sensor_frame
+from .recording_library import RECORDING_VERSION, create_recording_directory
 
 
 CHANNELS = {"CAM_FRONT": "camera", "RADAR_FRONT": "radar", "LIDAR_TOP": "lidar"}
-RECORDING_VERSION = "v1.0-test"
 
 
-def create_recording_directory(root: Path) -> Path:
-    """Reserve a local-time folder, including simultaneous capture starts."""
-    root.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y_%m_%d_%H%M%S")
-    index = 0
-    while True:
-        folder = root / (stamp if index == 0 else f"{stamp}_{index}")
-        try:
-            folder.mkdir()
-            return folder
-        except FileExistsError:
-            index += 1
-
-
-def completed_recordings(root: Path) -> list[Path]:
-    """Only finish() publishes the version directory, so skip interrupted runs."""
-    candidates = {}
-    if root.is_dir():
-        for folder in root.iterdir():
-            match = re.fullmatch(r"(\d{4}_\d{2}_\d{2}_\d{6})(?:_(\d+))?", folder.name)
-            if (match and folder.resolve().parent == root.resolve()
-                    and (folder / RECORDING_VERSION / "scene.json").is_file()):
-                candidates[match[1], int(match[2] or 0)] = folder
-    return [candidates[key] for key in sorted(candidates, reverse=True)]
-
-
-def latest_recording(root: Path) -> Path:
-    recordings = completed_recordings(root)
-    if not recordings:
-        raise FileNotFoundError(f"No completed recordings in {root}. Run --capture nuscenes first.")
-    return recordings[0]
-
-
-def delete_completed_recording(root: Path, name: str) -> None:
-    """Remove one completed capture from the library before removing its files."""
-    root = root.resolve()
-    folder = next((item for item in completed_recordings(root) if item.name == name), None)
-    if folder is None or folder.resolve() != folder:
-        raise FileNotFoundError("Saved recording is unavailable")
-    manifest = folder / RECORDING_VERSION / "scene.json"
-    if manifest.resolve() != manifest:
-        raise FileNotFoundError("Saved recording is unavailable")
-    # Unpublish the run first so an interrupted cleanup cannot offer it for replay.
-    manifest.unlink()
-    shutil.rmtree(folder)
-
-
-def link_sequence(records):
+def link_sequence(records: list[dict]) -> None:
     """Rebuild links so a shorter recording never points outside itself."""
     for index, record in enumerate(records):
         record["prev"] = records[index - 1]["token"] if index else ""
@@ -77,25 +28,20 @@ def publish_recording_tables(output: Path, tables: dict[str, list[dict]]) -> Non
 
 
 class NuScenesRecorder:
-    """Log every frame and write a nuScenes dataset when an output is configured."""
+    """Copy sensor files and publish one scene when the pipeline finishes."""
 
-    def __init__(self, output=None, *, source_dataset=None, source_scene=None,
+    def __init__(self, output: Path | None = None, *, source_dataset, source_scene=None,
                  recording_root: Path | None = None):
-        self.output = Path(output) if output is not None else None
+        if (output is None) == (recording_root is None):
+            raise ValueError("Specify either output or recording_root")
         self.dataset = source_dataset
-        self.scene = None
+        self.scene = resolve_scene(source_dataset, source_scene)
         self.samples = {}
         self.channels = {name: [] for name in CHANNELS}
-        if self.output is None and recording_root is None:
-            return
-        if source_dataset is None:
-            raise NotImplementedError(
-                "Writing live frames to nuScenes requires a sensor file and pose encoder."
-            )
-        self.scene = resolve_scene(source_dataset, source_scene)
-        if self.output is None:
+        if recording_root is not None:
             self.output = create_recording_directory(recording_root)
         else:
+            self.output = Path(output)
             self.output.mkdir(parents=True, exist_ok=False)
 
     def _copy_file(self, filename):
@@ -111,13 +57,6 @@ class NuScenesRecorder:
     def write_sensor_frame(self, frame: SensorFrame) -> None:
         """Log each frame and write it to the configured nuScenes output."""
         log_sensor_frame(frame)
-        if self.output is None:
-            return
-
-        self._write_nuscenes_frame(frame)
-
-    def _write_nuscenes_frame(self, frame: SensorFrame) -> None:
-        # The current encoder copies original nuScenes files and records.
         result = {"sample_token": frame.frame_id, "timestamp_us": frame.reference_timestamp_us}
         try:
             self._copy_sample(frame)
@@ -151,10 +90,8 @@ class NuScenesRecorder:
         tokens = dict.fromkeys(row[key] for row in rows)
         return [self.dataset.get(table, token) for token in tokens]
 
-    def finish(self):
+    def finish(self) -> None:
         """Publish linked tables only after all payload files have been copied."""
-        if self.output is None:
-            return
         samples = list(self.samples.values())
         if not samples:
             raise ValueError("No samples recorded")

@@ -81,7 +81,7 @@ Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) and keep the terminal open
 
 ## Architecture
 
-The website uses the same frame pipeline for all three sources. Dashed arrows show startup/ownership; solid arrows show data flow.
+The website uses the same frame pipeline for all three sources. Dashed arrows show setup and control calls. Solid arrows show data flow.
 
 ```mermaid
 flowchart TB
@@ -113,7 +113,10 @@ flowchart TB
     M -->|No labels, worker thread| I[ActiveModel.predict]
     I -->|Predicted Scene| W[WorldBuilder.build]
     M -->|Original frame + labels| W
-    W -->|Scene + SensorFrame| V
+    W -->|Scene + SensorFrame + timing| Receiver[SceneReceiver.receive_scene]
+    Receiver -->|Stored frame| V
+    Receiver -->|Live frame| Preview[WebPreview]
+    Preview -->|Latest snapshot| V
 ```
 
 [run_website](world_model/__main__.py) creates the shared active model, stored frame requests and [LiveCaptureSession](world_model/live_capture_session.py). The website handles controls on the main thread. Each active pipeline runs on its own [background thread](world_model/pipeline/frame_pipeline.py).
@@ -128,12 +131,14 @@ flowchart TB
 
 1. The [frame publisher](world_model/pipeline/frame_publisher.py) reads complete `SensorFrame` objects from the source and calls `FrameBus.publish()`.
 2. The [frame bus](world_model/pipeline/frame_bus.py) puts a reference to the same frame in each eligible queue without waiting for processing. Each consumer reads its own `FrameSubscription` with `async for frame in subscription`.
-3. The inference consumer runs prediction and [world building](world_model/world/builder.py) together on a worker thread. With **None** selected it still builds the sensor scene. The recording consumer writes on a separate worker call. When the source ends, the bus closes and both consumers drain their remaining frames.
+3. The inference consumer runs prediction and [world building](world_model/world/world_builder.py) together on a worker thread. With **None** selected it still builds the sensor scene. The recording consumer writes on a separate worker call. When the source ends, the bus closes and both consumers drain their remaining frames.
 
 | If busy with F1 when F2 & F3 arrive | Behavior |
 | --- | --- |
 | **[Recording consumer](world_model/recording/recording_consumer.py)** | Writes accepted frames in order. Live recording skips frames inside the configured interval before they reach the queue. If another eligible frame arrives while the queue is full (`RECORDER_CAPACITY`), capture stops and accepted writes drain before the overflow is reported. |
 | **[Inference consumer](world_model/models/inference_consumer.py)** | Finishes **F1**, drops pending **F2**, and builds **F3** so radar and occupancy stay paired. |
+
+The pipeline calls [SceneReceiver.receive_scene](world_model/pipeline/scene_receiver.py) synchronously on its background thread after each worker call returns. For example, [WebPreview](world_model/user_interface/web_preview.py) keeps the latest live result until the browser requests it. [WebsiteControls](world_model/user_interface/website_controls.py) matches a stored result to the waiting request. Neither path waits for the browser to draw the scene.
 
 **Live recording** saves the first complete frame immediately. The [recorder subscription](world_model/pipeline/frame_bus.py) then accepts the first frame at least `RECORDING_INTERVAL_S` after the previous saved frame, using camera timestamps. The default of `0.5` seconds limits recording to at most two frames per second. Set it to `0` in [config.py](world_model/config.py) to save every frame. Gaps in sensor data stay gaps in the recording.
 
@@ -169,6 +174,8 @@ flowchart LR
 | Sensor frame · `raw_lidar_points_xyz_m` | `[1, 0, 0]` |
 | Vehicle rig frame ([transforms.py](world_model/geometry/transforms.py)) · `lidar_points_xyz_m` | `[1, 0, 2.1]` |
 
+The [sensor exploration notebook](notebooks/sensor_frame_exploration.ipynb) uses [plot_sensor_scene](notebooks/plot_sensor_scene.py) to draw sensor data and annotations with Matplotlib. The website draws scenes in the browser.
+
 ### Camera images
 
 The camera worker requests MJPEG with OpenCV automatic decoding disabled. It copies each packet once before the driver can reuse its buffer. [CameraImage](world_model/sensors/camera_image.py) reads the image format and dimensions from the header. Live capture, nuScenes and saved recordings all expose the original bytes as `frame.camera_image.data`.
@@ -187,6 +194,8 @@ flowchart LR
     Pred -->|Predicted boxes / points| Build
     Build --> Scene[Scene<br/>ground_truth_boxes vs. boxes<br/>+ occupancy_grid]
 ```
+
+[WorldBuilder](world_model/world/world_builder.py) calls the [occupancy rasterizer](world_model/world/occupancy_rasterizer.py) to turn predictions into an [OccupancyGrid](world_model/geometry/occupancy_grid.py). The grid stores the resulting cells and their spatial scale.
 
 Dataset labels go to `Scene.ground_truth_boxes` (`None` if missing/disabled, `()` if empty); model outputs go to `Scene.boxes`. Only **predicted** boxes and points fill the occupancy grid (default: `50 m` range at `0.25 m` cells, cropped in the viewer to `MAX_RANGE_M = 45`). If inference fails or returns `None`, viewers still render raw sensors and available labels.
 
@@ -299,14 +308,20 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Src[nuScenes keyframes<br/>or live webcam JPEGs] --> Rec[Recorder<br/>unannotated]
-    Rec --> Dir["recorder/YYYY_MM_DD_HHMMSS/<br/>v1.0-test/ + validation.jsonl"]
-    Dir --> Rep[Saved recordings]
+    Live[LiveCaptureSession] -. creates on Record .-> Webcam[WebcamRecorder]
+    Test[Dataset copy in pipeline tests] -. creates .-> Copy[NuScenesRecorder]
+    Consumer[write_sensor_frames] -->|Live frame| Webcam
+    Consumer -->|Dataset frame| Copy
+    Webcam & Copy -->|finish after writes drain| Tables[publish_recording_tables]
+    Tables --> Library[Completed recordings]
+    Library --> Reader[RecordedSceneReader]
 ```
 
-Each capture writes a timestamped folder (suffixes like `_1` avoid same-second collisions). The [nuScenes recorder](world_model/recording/recorder.py) copies front camera, front radar, roof LiDAR, calibration, poses, and maps while omitting annotations and intermediate sweeps. The [webcam recorder](world_model/recording/webcam_recorder.py) writes each selected MJPEG packet as a separate `.jpg` file with placeholder identity poses and a blank map. Only completed runs are published.
+- **Live sensors** uses [WebcamRecorder](world_model/recording/webcam_recorder.py) to write each selected MJPEG packet as a separate JPEG with placeholder identity poses and a blank map.
+- **Dataset copy tests** use [NuScenesRecorder](world_model/recording/nuscenes_recorder.py) to copy the original front camera, front radar, roof LiDAR, calibration, poses and maps. The copy omits annotations and intermediate sweeps. Browsing nuScenes or saved recordings on the website is read-only.
+- The [recording library](world_model/recording/recording_library.py) reserves timestamped folders and lists or deletes completed runs. Both writers use [nuScenes table helpers](world_model/recording/nuscenes_recorder.py) to link records and publish the completed `v1.0-test/` folder in one rename. Interrupted writes stay out of the library.
 
-### Web viewer controls
+### Website controls
 
 | Control | Behavior |
 | --- | --- |

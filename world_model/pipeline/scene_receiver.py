@@ -1,4 +1,4 @@
-"""Common lifecycle for a viewer configured by the application."""
+"""Receive completed scenes and pipeline termination on the capture thread."""
 
 from typing import Protocol
 

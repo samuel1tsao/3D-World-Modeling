@@ -6,7 +6,7 @@ import numpy as np
 
 from world_model import Scene
 from world_model.adapters import SensorFrame, scene_from_sensor_frame
-from .occupancy import rasterize
+from .occupancy_rasterizer import rasterize
 
 
 @dataclass(frozen=True)

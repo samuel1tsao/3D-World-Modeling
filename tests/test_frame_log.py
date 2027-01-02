@@ -1,6 +1,6 @@
 import unittest
 
-from world_model.recording.recorder import NuScenesRecorder
+from world_model.recording.frame_log import log_sensor_frame
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from tests.sensor_fixtures import mock_sensor_readings
 
@@ -11,9 +11,7 @@ class FrameLogTests(unittest.IsolatedAsyncioTestCase):
         try:
             frame = await anext(frames)
             with self.assertLogs("world_model.recording.frame_log", level="INFO") as logs:
-                recorder = NuScenesRecorder()
-                recorder.write_sensor_frame(frame)
-                recorder.finish()
+                log_sensor_frame(frame)
             message = "\n".join(logs.output)
             self.assertIn(frame.frame_id, message)
             self.assertIn("Camera: png 64x48", message)

@@ -17,9 +17,8 @@ from tests.sensor_fixtures import mock_camera_readings
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model import __main__ as app
 from world_model.pipeline.frame_pipeline import run_capture
-from world_model.recording.recorder import (
-    RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
-)
+from world_model.recording.nuscenes_recorder import NuScenesRecorder
+from world_model.recording.recording_library import RECORDING_VERSION, create_recording_directory, latest_recording
 from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.sensors.recorded_scene_reader import RecordedScene
@@ -29,6 +28,14 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
 
 
 class RecordingFolderTests(unittest.TestCase):
+    def test_dataset_copy_requires_one_destination(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "copy"
+            for paths in ({}, {"output": output, "recording_root": Path(folder)}):
+                with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "output or recording_root"):
+                    NuScenesRecorder(source_dataset=object(), **paths)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_live_recording_publishes_two_camera_only_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -52,10 +59,10 @@ class RecordingFolderTests(unittest.TestCase):
             self.assertEqual(set(root.iterdir()), set(runs))
 
     def test_same_second_captures_and_unfinished_runs(self):
-        with tempfile.TemporaryDirectory() as folder, patch("world_model.recording.recorder.datetime") as clock:
+        with tempfile.TemporaryDirectory() as folder, patch("world_model.recording.recording_library.datetime") as clock:
             root = Path(folder) / "recorder"
             clock.now.return_value.strftime.return_value = "2026_12_20_090405"
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaisesRegex(FileNotFoundError, "Live sensors"):
                 latest_recording(root)
             for index in range(11):
                 output = create_recording_directory(root)

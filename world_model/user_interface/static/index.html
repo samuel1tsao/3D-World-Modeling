@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sensor viewer</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <h1 id="title">Sensor viewer</h1>
+  <p>
+    <label for="source">Source</label>
+    <select id="source">
+      <option value="nuscenes">nuScenes dataset</option>
+      <option value="replay">Saved recordings</option>
+      <option value="live">Live sensors</option>
+    </select>
+  </p>
+  <p id="model-controls" hidden>
+    <label for="model">Model</label>
+    <select id="model" disabled></select>
+    <span id="model-status" role="status"></span>
+  </p>
+  <p id="scene">Connecting…</p>
+  <p id="live-recording-controls" hidden>
+    <button id="start-recording" type="button">Record</button>
+    <button id="stop-recording" type="button" disabled>Stop</button>
+    <span id="recording-status" role="status"></span>
+  </p>
+  <p id="scene-picker" hidden><label for="nuscenes-scene">nuScenes scene</label> <select id="nuscenes-scene"></select></p>
+  <p id="recording-picker" hidden>
+    <label for="recording">Recording</label>
+    <select id="recording"></select>
+    <button id="refresh-recordings" type="button">Refresh recordings</button>
+  </p>
+  <a id="download-recording" href="/recording.zip" hidden>Download recording (ZIP)</a>
+  <button id="delete-recording" type="button" hidden>Delete recording</button>
+  <dialog id="confirm-delete" aria-labelledby="delete-title">
+    <form method="dialog">
+      <h2 id="delete-title">Delete recording?</h2>
+      <p id="delete-message"></p>
+      <button value="cancel" autofocus>Cancel</button>
+      <button value="delete">Delete permanently</button>
+    </form>
+  </dialog>
+  <p id="notice" role="status"></p>
+  <p id="processing"></p>
+  <div class="controls" id="controls" hidden>
+    <button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
+    <label for="frame">Frame</label><input id="frame" type="range" min="0" value="0">
+    <span id="position"></span>
+    <span id="time" aria-label="Elapsed time and duration"></span>
+  </div>
+  <div class="views" id="views">
+    <section><h2>Front camera</h2><img id="camera" alt="Front camera image"></section>
+    <section><h2>Sensor points · top view</h2>
+      <div id="layers" role="group" aria-label="Visible layers">
+        <label class="lidar"><input type="checkbox" id="lidar" checked>LiDAR</label>
+        <label class="radar"><input type="checkbox" id="radar" checked>Radar</label>
+        <label class="occupancy"><input type="checkbox" id="occupancy" checked>Predicted occupancy<span id="availability"></span></label>
+        <label class="ground-truth"><input type="checkbox" id="ground-truth" checked>Ground truth<span id="ground-truth-count"></span></label>
+        <label class="predictions"><input type="checkbox" id="predictions" checked>Predicted boxes<span id="prediction-count"></span></label>
+      </div>
+      <canvas id="points" width="600" height="600"></canvas>
+      <p><small>Forward: up</small></p></section>
+  </div>
+  <p id="timestamps"></p><p id="error" role="alert"></p>
+  <p><small>Sensor points are sampled for display.</small></p>
+  <script type="module" src="/static/controls.js"></script>
+</body>
+</html>

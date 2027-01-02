@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 from world_model.adapters import SensorFrame
 from world_model.sensors.recorded_scene_reader import RecordedScene
-from world_model.viewer.frame_requests import FrameRequests
+from world_model.user_interface.frame_requests import FrameRequests
 
 
 class FrameRequestTests(unittest.IsolatedAsyncioTestCase):

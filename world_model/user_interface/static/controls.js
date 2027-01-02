@@ -1,98 +1,8 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sensor viewer</title>
-  <style>
-    body { font: 16px system-ui, sans-serif; background: #101922; color: #eaf1f5; margin: 2rem auto; max-width: 1200px; padding: 0 1rem; }
-    h1 { margin-bottom: .2rem; }
-    #download-recording { color: #9ed3ff; }
-    .views:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
-    section { background: #1b2a37; border-radius: .5rem; padding: 1rem; }
-    img, canvas { display: block; width: 100%; height: auto; background: #0a121a; }
-    .controls:not([hidden]) { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
-    #position, #time { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    #time { color: #b7c8d4; }
-    #layers { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; margin-bottom: .8rem; }
-    #layers label { display: inline-flex; align-items: center; gap: .4rem; padding: .25rem 0; cursor: pointer; }
-    #layers input { margin: 0; width: 1rem; height: 1rem; accent-color: currentColor; color: inherit; }
-    #layers label:has(:disabled) { color: #a2b0b9; cursor: default; }
-    .lidar { color: #f1f7f7; }
-    .radar { color: #55e2ef; }
-    .occupancy { color: #c4a4ff; }
-    .ground-truth { color: #66ee99; }
-    .predictions { color: #ffbd69; }
-    button { padding: .5rem 1rem; cursor: pointer; }
-    input[type=range] { flex: 1; min-width: 180px; }
-    #error { color: #ffb4a6; }
-    small { color: #b7c8d4; }
-  </style>
-</head>
-<body>
-  <h1 id="title">Sensor viewer</h1>
-  <p>
-    <label for="source">Source</label>
-    <select id="source">
-      <option value="nuscenes">nuScenes dataset</option>
-      <option value="replay">Saved recordings</option>
-      <option value="live">Live sensors</option>
-    </select>
-  </p>
-  <p id="model-controls" hidden>
-    <label for="model">Model</label>
-    <select id="model" disabled></select>
-    <span id="model-status" role="status"></span>
-  </p>
-  <p id="scene">Connecting…</p>
-  <p id="live-recording-controls" hidden>
-    <button id="start-recording" type="button">Record</button>
-    <button id="stop-recording" type="button" disabled>Stop</button>
-    <span id="recording-status" role="status"></span>
-  </p>
-  <p id="scene-picker" hidden><label for="nuscenes-scene">nuScenes scene</label> <select id="nuscenes-scene"></select></p>
-  <p id="recording-picker" hidden>
-    <label for="recording">Recording</label>
-    <select id="recording"></select>
-    <button id="refresh-recordings" type="button">Refresh recordings</button>
-  </p>
-  <a id="download-recording" href="/recording.zip" hidden>Download recording (ZIP)</a>
-  <button id="delete-recording" type="button" hidden>Delete recording</button>
-  <dialog id="confirm-delete" aria-labelledby="delete-title">
-    <form method="dialog">
-      <h2 id="delete-title">Delete recording?</h2>
-      <p id="delete-message"></p>
-      <button value="cancel" autofocus>Cancel</button>
-      <button value="delete">Delete permanently</button>
-    </form>
-  </dialog>
-  <p id="notice" role="status"></p>
-  <p id="processing"></p>
-  <div class="controls" id="controls" hidden>
-    <button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
-    <label for="frame">Frame</label><input id="frame" type="range" min="0" value="0">
-    <span id="position"></span>
-    <span id="time" aria-label="Elapsed time and duration"></span>
-  </div>
-  <div class="views" id="views">
-    <section><h2>Front camera</h2><img id="camera" alt="Front camera image"></section>
-    <section><h2>Sensor points · top view</h2>
-      <div id="layers" role="group" aria-label="Visible layers">
-        <label class="lidar"><input type="checkbox" id="lidar" checked>LiDAR</label>
-        <label class="radar"><input type="checkbox" id="radar" checked>Radar</label>
-        <label class="occupancy"><input type="checkbox" id="occupancy" checked>Predicted occupancy<span id="availability"></span></label>
-        <label class="ground-truth"><input type="checkbox" id="ground-truth" checked>Ground truth<span id="ground-truth-count"></span></label>
-        <label class="predictions"><input type="checkbox" id="predictions" checked>Predicted boxes<span id="prediction-count"></span></label>
-      </div>
-      <canvas id="points" width="600" height="600"></canvas>
-      <p><small>Forward: up</small></p></section>
-  </div>
-  <p id="timestamps"></p><p id="error" role="alert"></p>
-  <p><small>Sensor points are sampled for display.</small></p>
-<script>
-"use strict";
+import {clearScene, redrawLayers, renderScene} from "./scene_renderer.js";
+
 const element = id => document.getElementById(id);
-let info, current = 0, playing = false, request = 0, timer, displayedFrame, pendingDeletion, watchingServer;
+let info, current = 0, playing = false, request = 0, timer, pendingDeletion, watchingServer;
+
 function sourceURL(path, selection, extra = {}) {
   const query = new URLSearchParams(extra);
   if (selection.source) query.set("source", selection.source);
@@ -100,81 +10,17 @@ function sourceURL(path, selection, extra = {}) {
   if (selection.source === "nuscenes" && selection.scene) query.set("scene", selection.scene);
   return query.size ? path + "?" + query : path;
 }
-function playbackTime(us) {
-  const ms = Math.round(us / 1000);
-  const minutes = String(Math.floor(ms / 60000)).padStart(2, "0");
-  const seconds = String(Math.floor(ms / 1000) % 60).padStart(2, "0");
-  return minutes + ":" + seconds + "." + String(ms % 1000).padStart(3, "0");
-}
+
 async function getJSON(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) throw new Error((await response.json()).error || "Request failed");
   return response.json();
 }
+
 function stop() { playing = false; clearTimeout(timer); element("play").textContent = "Play"; }
-async function draw(frame, id) {
-  // Decode before committing the image, timestamps and world geometry together.
-  const camera = new Image();
-  camera.id = "camera";
-  camera.alt = "Front camera image";
-  camera.src = "data:" + frame.image_mime + ";base64," + frame.image;
-  await camera.decode();
-  if (id !== undefined && id !== request) return;
-  element("camera").replaceWith(camera);
-  element("processing").textContent = "Processing " + frame.processing_ms.toFixed(1) + " ms · " +
-    (frame.cell_size === null ? "No model output" : frame.occupied.length + " occupied cells");
-  element("ground-truth-count").textContent = frame.ground_truth_boxes === null
-    ? "(unavailable)" : "(" + frame.ground_truth_boxes.length + ")";
-  element("prediction-count").textContent = "(" + frame.boxes.length + ")";
-  element("timestamps").textContent = "Capture times (µs): " +
-    Object.entries(frame.timestamps).map(([name, time]) => name + " " + time).join(" · ");
-  if (!info.live) {
-    element("position").textContent = (frame.index + 1) + " / " + info.count;
-    element("time").textContent = playbackTime(frame.elapsed_us) + " / " + playbackTime(info.duration_us);
-  }
-  element("occupancy").disabled = frame.cell_size === null;
-  element("availability").textContent = frame.cell_size === null ? "(unavailable)" : "";
-  displayedFrame = frame;
-  drawTopView(frame);
-  element("views").hidden = false;
-}
-element("layers").onchange = () => {
-  if (displayedFrame) drawTopView(displayedFrame);
-};
-function drawTopView(frame) {
-  const canvas = element("points"), ctx = canvas.getContext("2d"), range = frame.range || 60;
-  const scale = canvas.width / (2 * range);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = "#324555";
-  ctx.beginPath(); ctx.moveTo(300, 0); ctx.lineTo(300, 600); ctx.moveTo(0, 300); ctx.lineTo(600, 300); ctx.stroke();
-  function drawLayer(name, points, size) {
-    const toggle = element(name);
-    if (toggle.disabled || !toggle.checked) return;
-    ctx.fillStyle = getComputedStyle(toggle).color;
-    for (const [x, y] of points) ctx.fillRect(300 - y * scale - size / 2, 300 - x * scale - size / 2, size, size);
-  }
-  ctx.globalAlpha = .55;
-  drawLayer("occupancy", frame.occupied, Math.max(1, frame.cell_size * scale));
-  ctx.globalAlpha = 1;
-  drawLayer("lidar", frame.lidar, 2);
-  drawLayer("radar", frame.radar, 5);
-  function drawBoxes(id, boxes) {
-    const toggle = element(id);
-    if (!toggle.checked || !boxes?.length) return;
-    ctx.strokeStyle = getComputedStyle(toggle).color;
-    ctx.beginPath();
-    for (const box of boxes) {
-      for (const [[x, y], [u, v]] of box) {
-        ctx.moveTo(300 - y * scale, 300 - x * scale);
-        ctx.lineTo(300 - v * scale, 300 - u * scale);
-      }
-    }
-    ctx.stroke();
-  }
-  drawBoxes("ground-truth", frame.ground_truth_boxes);
-  drawBoxes("predictions", frame.boxes);
-  ctx.fillStyle = "#ffb667"; ctx.beginPath(); ctx.arc(300, 300, 4, 0, 2 * Math.PI); ctx.fill();
-}
+
+element("layers").onchange = redrawLayers;
+
 async function show(index) {
   current = Math.max(0, Math.min(info.count - 1, index));
   const id = ++request;
@@ -182,7 +28,7 @@ async function show(index) {
   try {
     const frame = await getJSON(sourceURL("/api/frame", info, {index: current}));
     if (id !== request) return;
-    await draw(frame, id);
+    await renderScene(frame, info, () => id === request);
     if (id !== request) return;
     element("error").textContent = "";
     if (playing && current < info.count - 1) timer = setTimeout(() => show(current + 1), 1000 / info.fps);
@@ -197,12 +43,13 @@ element("play").onclick = () => {
   show(current === info.count - 1 ? 0 : current);
 };
 element("frame").oninput = event => { stop(); show(Number(event.target.value)); };
+
 async function pollLatest(session, sequence = 0) {
   if (session !== request) return;
   try {
     const frame = await getJSON(sourceURL("/api/latest", info, {since: sequence}));
     if (session !== request) return;
-    if (frame.image) await draw(frame, session);
+    if (frame.image) await renderScene(frame, info, () => session === request);
     if (session !== request) return;
     sequence = frame.sequence;
     showRecordingState(frame.recording_active);
@@ -219,6 +66,7 @@ async function pollLatest(session, sequence = 0) {
   }
   setTimeout(() => pollLatest(session, sequence), 1000 / info.fps);
 }
+
 function updateRecordingPicker(data) {
   const picker = element("recording");
   picker.replaceChildren();
@@ -249,6 +97,7 @@ async function changeRecording(start) {
 }
 element("start-recording").onclick = () => changeRecording(true);
 element("stop-recording").onclick = () => changeRecording(false);
+
 function showSource(data) {
   stop();
   const session = ++request;
@@ -272,8 +121,7 @@ function showSource(data) {
   element("error").textContent = "";
   element("processing").textContent = "";
   element("timestamps").textContent = "";
-  displayedFrame = undefined;
-  element("views").hidden = true;
+  clearScene();
   element("controls").hidden = data.live || !data.count;
   if (data.live) {
     element("title").textContent = "Live sensors";
@@ -288,6 +136,7 @@ function showSource(data) {
     }
   }
 }
+
 async function activateSource(data) {
   if (info?.live && info.source !== data.source) {
     await getJSON(sourceURL("/api/live", info), {method: "DELETE"});
@@ -316,6 +165,7 @@ async function changeSource(selection) {
     element("recording").disabled = !element("recording").options.length;
   }
 }
+
 function renderModelStatus(status) {
   const select = element("model");
   if (!select.options.length) {
@@ -369,6 +219,7 @@ async function startModelControls() {
     element("model-status").textContent = error.message;
   }
 }
+
 element("source").onchange = event => changeSource({source: event.target.value});
 element("nuscenes-scene").onchange = event => changeSource({source: "nuscenes", scene: event.target.value});
 element("recording").onchange = event => changeSource({source: "replay", recording: event.target.value});
@@ -397,6 +248,7 @@ element("confirm-delete").onclose = async event => {
     element("delete-recording").disabled = false;
   }
 };
+
 function watchServer(reloadId) {
   if (!reloadId || watchingServer) return;
   watchingServer = true;
@@ -413,6 +265,7 @@ function watchServer(reloadId) {
   }
   setTimeout(check, 1000);
 }
+
 async function startViewer() {
   const selection = Object.fromEntries(new URLSearchParams(location.search));
   let data;
@@ -427,6 +280,3 @@ async function startViewer() {
 }
 startViewer().catch(error => { element("error").textContent = error.message; });
 startModelControls();
-</script>
-</body>
-</html>

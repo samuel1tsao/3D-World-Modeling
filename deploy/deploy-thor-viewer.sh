@@ -24,6 +24,14 @@ With no options, open a tunnel to the running viewer on http://127.0.0.1:8765/.
 EOF
 }
 
+website_files=(
+    world_model/__main__.py
+    world_model/user_interface/static/index.html
+    world_model/user_interface/static/styles.css
+    world_model/user_interface/static/controls.js
+    world_model/user_interface/static/scene_renderer.js
+)
+
 package_snapshot() {
     local destination="$1" path
     git ls-files -z --cached --others --exclude-standard -- world_model > "$work/files"
@@ -33,10 +41,12 @@ package_snapshot() {
         if [[ -f "$path" ]]; then files+=("$path"); fi
     done < "$work/files"
 
-    if [[ ! -f world_model/__main__.py || ! -f world_model/viewer/web_viewer.html ]]; then
-        echo 'The snapshot is missing the viewer entry point or HTML page.' >&2
-        return 1
-    fi
+    for path in "${website_files[@]}"; do
+        if [[ ! -f "$path" ]]; then
+            echo "The snapshot is missing $path." >&2
+            return 1
+        fi
+    done
     if $dry_run; then
         printf '%s\n' "${files[@]}"
     else
@@ -45,16 +55,22 @@ package_snapshot() {
 }
 
 package_origin_main() {
-    local destination="$1" revision
+    local destination="$1" revision path
     # Update the remote-tracking ref without checking out or merging anything.
     git fetch origin '+refs/heads/main:refs/remotes/origin/main'
     revision=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
     echo "Source: origin/main at $revision"
-    if ! git cat-file -e "$revision:world_model/__main__.py" 2>/dev/null ||
-        ! git cat-file -e "$revision:world_model/viewer/web_viewer.html" 2>/dev/null; then
-        echo 'origin/main does not contain the web viewer. Merge the viewer changes or use --snapshot to test your local checkout.' >&2
-        return 1
+    # An older main revision may still bundle the entire website in one HTML file.
+    local required=("${website_files[@]}")
+    if git cat-file -e "$revision:world_model/viewer/web_viewer.html" 2>/dev/null; then
+        required=(world_model/__main__.py world_model/viewer/web_viewer.html)
     fi
+    for path in "${required[@]}"; do
+        if ! git cat-file -e "$revision:$path" 2>/dev/null; then
+            echo "origin/main is missing $path. Use --snapshot to test your local checkout." >&2
+            return 1
+        fi
+    done
     if $dry_run; then
         git ls-tree -r --name-only "$revision" -- world_model
     else

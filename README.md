@@ -86,8 +86,9 @@ The website uses the same frame pipeline for all three sources. Dashed arrows sh
 ```mermaid
 flowchart TB
     Config[config.py] -. startup defaults .-> Main[main]
-    Main -. configures .-> Session[run_web_viewer]
-    Session -. starts website .-> V[WebViewer]
+    Main -. configures .-> Session[run_website]
+    Session -. starts .-> HTTP[serve_website]
+    HTTP -. dispatches requests .-> V[WebsiteControls]
     Session -. creates .-> Live[LiveCaptureSession]
     V -. selects a stored frame .-> N
     V -. preview and recording controls .-> Live
@@ -109,15 +110,15 @@ flowchart TB
     R --> Out[Saved recording]
 
     B -->|Inference subscription<br/>latest frame only| M[InferenceConsumer.run]
-    M -->|No labels, worker thread| I[ModelInference.predict]
+    M -->|No labels, worker thread| I[ActiveModel.predict]
     I -->|Predicted Scene| W[WorldBuilder.build]
     M -->|Original frame + labels| W
     W -->|Scene + SensorFrame| V
 ```
 
-[run_web_viewer](world_model/__main__.py) creates the model selection, stored frame requests and [LiveCaptureSession](world_model/live_capture_session.py). The website handles controls on the main thread. Each active pipeline runs on its own [background thread](world_model/pipeline/frame_pipeline.py).
+[run_website](world_model/__main__.py) creates the shared active model, stored frame requests and [LiveCaptureSession](world_model/live_capture_session.py). The website handles controls on the main thread. Each active pipeline runs on its own [background thread](world_model/pipeline/frame_pipeline.py).
 
-- **Live sensors** opens the camera on demand. The session owns one live pipeline at a time, sharing the configured model selection and world builder with the stored frame pipeline.
+- **Live sensors** opens the camera on demand. The session owns one live pipeline at a time, sharing the active model and world builder with the stored frame pipeline.
 - **Record** reserves a recording folder, closes preview and reopens the camera with a recorder attached. **Stop** drains accepted frames, publishes a successful run and restarts preview. A failed recording stays out of the library.
 - **Application shutdown** joins the pipeline threads before closing the model loader. Shutting down during capture releases the camera without publishing an unfinished recording. Use **Stop** before quitting to save the run.
 
@@ -201,7 +202,21 @@ Choose **Model** beside **Source**. The default **None** skips inference. Datase
 | YOLO + Depth Anything (fine-tuned) | Camera image and the two nuScenes release weights below |
 | YOLO + LiDAR | Camera image, YOLO11n weights and LiDAR returns. A webcam alone produces no predicted points. |
 
-The server shares the selection across sources and tabs. The current model keeps running while new weights load. If loading fails, the selector shows the error and keeps the previous model. On live sensors the next inference uses the new model without restarting capture or recording. A frame already in progress may finish with the previous model. On nuScenes and saved recordings the browser requests the displayed frame again.
+```mermaid
+flowchart LR
+    App[run_website] -. creates once .-> Active[ActiveModel]
+    Web[WebsiteRequestHandler] -->|Request a model change| Active
+    Active -. background load .-> Loader[load_model]
+    Loader -->|Ready model| Active
+    Live[Live inference consumer] -->|predict| Active
+    Stored[Recorded frame inference consumer] -->|predict| Active
+```
+
+[ActiveModel](world_model/models/model_inference.py) owns the selected model for all sources and tabs. The website requests changes and reads status. Both pipelines use the same `predict(frame)` contract. Calls on one model take turns because live and stored frames can arrive concurrently.
+
+For example, switching from YOLO + LiDAR to fine-tuned depth starts the [model loader](world_model/models/model_loader.py) on a background thread. The previous model stays available until loading succeeds. An error leaves it active and the website displays the reason. A prediction already in progress can finish on the previous model while new frames use the replacement.
+
+Selecting **None** disables inference without loading weights. Switching keeps live capture and recording running. On nuScenes and saved recordings the browser requests the displayed frame again. The application waits for the loader thread to finish on shutdown.
 
 ### Camera-only YOLO with metric depth
 
@@ -225,12 +240,25 @@ model = load_yolo_metric_depth(weights / "yolo11n.pt")
 
 Call `model.predict(frame)` with a calibrated `SensorFrame`. The model uses the median valid depth near each detection's center to place a box in rig coordinates. Box sizes are class averages and headings face forward. An empty scene means no detection produced a usable box.
 
+### Website structure
+
+The [application](world_model/__main__.py) connects the browser controls to the frame pipelines. The website uses native JavaScript modules and CSS with no separate build step.
+
+| Responsibility | Files |
+| --- | --- |
+| Local HTTP routes, request checks, downloads and public assets | [web_server.py](world_model/user_interface/web_server.py) |
+| Source selection and matching pipeline results to requests | [website_controls.py](world_model/user_interface/website_controls.py) |
+| Camera bytes, timestamps and top-view geometry for the browser | [frame_response.py](world_model/user_interface/frame_response.py) |
+| Page structure and appearance | [index.html](world_model/user_interface/static/index.html), [styles.css](world_model/user_interface/static/styles.css) |
+| Source, recording, model and frame controls | [controls.js](world_model/user_interface/static/controls.js) |
+| Camera image, layer toggles and top-view drawing | [scene_renderer.js](world_model/user_interface/static/scene_renderer.js) |
+
 ### Website and stored frame requests
 
 ```mermaid
 sequenceDiagram
-    participant App as run_web_viewer
-    participant UI as WebViewer
+    participant App as run_website
+    participant UI as WebsiteControls
     participant Browser
     participant Reader as RecordedSceneReader
     participant Queue as FrameRequests
@@ -239,7 +267,7 @@ sequenceDiagram
 
     App->>Reader: Configure library and nuScenes paths
     App->>Capture: Start background pipeline with Queue.sensor_frames()
-    App->>UI: Serve HTTP on the main thread
+    App->>UI: Connect controls to the HTTP server
     Browser->>UI: Select scene and frame 12
     UI->>Reader: Open recording or nuScenes scene
     Reader-->>UI: Selected scene and frame count
@@ -254,10 +282,10 @@ sequenceDiagram
 ```
 
 - [RecordedSceneReader](world_model/sensors/recorded_scene_reader.py) opens a completed recording or a nuScenes scene on demand. It keeps the last recording and the nuScenes dataset available for later requests. A `RecordedScene` identifies the dataset and scene for one read, even if the user changes sources.
-- [FrameRequests](world_model/viewer/frame_requests.py) keeps one pending selection. A newer selection replaces a pending one. Each request gets its own ID so asking for frame 12 twice cannot return the first result for the second request.
-- [WebViewer](world_model/viewer/web_viewer.py) handles browser controls and waits for the matching result. A failed read reports an error for that request and the pipeline stays available for the next selection.
-- **Timing (monotonic server clock):** *Processing* measures worker dispatch + inference + world building. *Result age at server* measures time since the result reached `WebViewer`. Acquisition, queue wait, transfer, and browser rendering are excluded.
-- **Web live preview:** [WebPreview](world_model/viewer/web_preview.py) keeps only the latest complete pair, polls at `FPS` (default 2 Hz), and skips unchanged frames.
+- [FrameRequests](world_model/user_interface/frame_requests.py) keeps one pending selection. A newer selection replaces a pending one. Each request gets its own ID so asking for frame 12 twice cannot return the first result for the second request.
+- [WebsiteControls](world_model/user_interface/website_controls.py) waits for the matching result. A failed read reports an error for that request and the pipeline stays available for the next selection.
+- **Timing (monotonic server clock):** *Processing* measures worker dispatch + inference + world building. *Result age at server* measures time since the result reached the website. Acquisition, queue wait, transfer, and browser rendering are excluded.
+- **Web live preview:** [WebPreview](world_model/user_interface/web_preview.py) keeps only the latest complete pair. The browser polls at `FPS` (default 2 Hz) and skips unchanged frames.
 - In **Live sensors**, select **Record**, then **Stop** to finish the run. The preview briefly reconnects at each transition. The recorder drains its queue before the clip appears under **Saved recordings**.
 - **Local web dev reload:**
   ```sh

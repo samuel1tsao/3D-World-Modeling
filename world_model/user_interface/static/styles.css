@@ -1,0 +1,22 @@
+body { font: 16px system-ui, sans-serif; background: #101922; color: #eaf1f5; margin: 2rem auto; max-width: 1200px; padding: 0 1rem; }
+h1 { margin-bottom: .2rem; }
+#download-recording { color: #9ed3ff; }
+.views:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+section { background: #1b2a37; border-radius: .5rem; padding: 1rem; }
+img, canvas { display: block; width: 100%; height: auto; background: #0a121a; }
+.controls:not([hidden]) { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+#position, #time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#time { color: #b7c8d4; }
+#layers { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; margin-bottom: .8rem; }
+#layers label { display: inline-flex; align-items: center; gap: .4rem; padding: .25rem 0; cursor: pointer; }
+#layers input { margin: 0; width: 1rem; height: 1rem; accent-color: currentColor; color: inherit; }
+#layers label:has(:disabled) { color: #a2b0b9; cursor: default; }
+.lidar { color: #f1f7f7; }
+.radar { color: #55e2ef; }
+.occupancy { color: #c4a4ff; }
+.ground-truth { color: #66ee99; }
+.predictions { color: #ffbd69; }
+button { padding: .5rem 1rem; cursor: pointer; }
+input[type=range] { flex: 1; min-width: 180px; }
+#error { color: #ffb4a6; }
+small { color: #b7c8d4; }

@@ -6,7 +6,7 @@ from world_model.models import ModelInference
 from world_model.pipeline.frame_pipeline import start_frame_pipeline_in_thread
 from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
-from world_model.viewer.web_preview import WebPreview
+from world_model.user_interface.web_preview import WebPreview
 from world_model.world.builder import WorldBuilder
 
 

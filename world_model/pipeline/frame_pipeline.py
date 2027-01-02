@@ -15,7 +15,7 @@ from world_model.models.inference_consumer import InferenceConsumer
 from world_model.pipeline.frame_bus import FrameBus
 from world_model.pipeline.frame_publisher import publish_sensor_frames
 from world_model.recording.recording_consumer import write_sensor_frames
-from world_model.viewer.viewer_interface import SceneReceiver
+from world_model.user_interface.scene_receiver import SceneReceiver
 from world_model.world.builder import WorldBuilder
 
 

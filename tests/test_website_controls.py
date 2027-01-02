@@ -39,7 +39,7 @@ def file_hashes(root):
 
 
 @unittest.skipUnless((ROOT / "v1.0-mini" / "sample.json").is_file(), "nuScenes mini unavailable")
-class WebViewerReplayTests(unittest.TestCase):
+class WebsiteControlsTests(unittest.TestCase):
     def test_nuscenes_labels_and_predictions_share_a_frame_but_only_predictions_fill_grid(self):
         prediction = Box3D.from_center([2, 2, 1], [2, 2, 2])
         inputs = []
@@ -174,7 +174,8 @@ class WebViewerReplayTests(unittest.TestCase):
                     url = f"http://127.0.0.1:{server.server_port}"
                     with urlopen(url + "/") as response:
                         page = response.read()
-                    self.assertIn(b"Scene playback", page)
+                    with urlopen(url + "/static/controls.js") as response:
+                        self.assertIn(b"Scene playback", response.read())
                     self.assertIn(b"Predicted occupancy", page)
                     self.assertIn(b"Download recording (ZIP)", page)
                     with urlopen(url + "/api/viewer") as response:

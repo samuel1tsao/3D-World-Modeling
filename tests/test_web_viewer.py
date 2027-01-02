@@ -23,6 +23,7 @@ from world_model.models import BEVFormer
 from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.models.consumer import ModelConsumer
+from world_model.pipeline.frame_pipeline import run_capture
 from world_model.recording.recorder import NuScenesRecorder, RECORDING_VERSION
 from world_model.sensors.nuscenes_source import read_nuscenes_frames
 from tests.sensor_fixtures import mock_camera_readings
@@ -147,12 +148,12 @@ class WebViewerReplayTests(unittest.TestCase):
             (root / "2026_12_23_100002").mkdir()  # Capture has started but not finished.
             source = load_nuscenes_dataset(ROOT)
             recorder = NuScenesRecorder(output, source_dataset=source, source_scene="scene-0061")
-            asyncio.run(app.run_capture(read_nuscenes_frames(source, "scene-0061", 3),
-                                        recorder.write_sensor_frame, lambda scene: None))
+            asyncio.run(run_capture(read_nuscenes_frames(source, "scene-0061", 3),
+                                    recorder.write_sensor_frame, lambda scene: None))
             recorder.finish()
             previous = NuScenesRecorder(older, source_dataset=source, source_scene="scene-0061")
-            asyncio.run(app.run_capture(read_nuscenes_frames(source, "scene-0061", 1),
-                                        previous.write_sensor_frame))
+            asyncio.run(run_capture(read_nuscenes_frames(source, "scene-0061", 1),
+                                    previous.write_sensor_frame))
             previous.finish()
             before = file_hashes(output)
             older_before = file_hashes(older)
@@ -289,7 +290,8 @@ class WebViewerReplayTests(unittest.TestCase):
                     server.shutdown()
                     thread.join()
 
-            with patch.object(HTTPServer, "serve_forever", interact), patch.object(app, "write_sensor_frames") as writer, \
+            with patch.object(HTTPServer, "serve_forever", interact), \
+                    patch("world_model.pipeline.frame_pipeline.write_sensor_frames") as writer, \
                     patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
                 with patch.multiple(app.config, RECORDINGS_ROOT=root, WEB_PORT=0, START_FRAME=1,
                                     FPS=8, MAX_RANGE_M=30, LIDAR_STRIDE=3):

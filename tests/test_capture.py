@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from world_model.__main__ import live_sensor_frames, run_capture
+from world_model.__main__ import live_sensor_frames
+from world_model.pipeline.frame_pipeline import run_capture
 from world_model.adapters import SensorFrame
 from world_model.world.builder import WorldBuilder
 from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames

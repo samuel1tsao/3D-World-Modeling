@@ -11,7 +11,7 @@ class ViewerInterfaceTests(unittest.TestCase):
     def test_web_viewer_starts_only_when_run_and_closes_on_interrupt(self):
         playback = ViewerPlayback(None, "test", 0)
         with patch("world_model.viewer.web_viewer.HTTPServer") as http_server, \
-                patch("world_model.__main__.run_capture") as capture:
+                patch("world_model.pipeline.frame_pipeline.run_capture") as capture:
             web = WebViewer(playback, "test", port=0, max_range_m=45, fps=2)
             http_server.assert_not_called()
             server = http_server.return_value.__enter__.return_value

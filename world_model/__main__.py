@@ -2,84 +2,31 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import sys
-import threading
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, aclosing, contextmanager
+from contextlib import ExitStack, aclosing
 from pathlib import Path
 
 # Editors can run this file directly without supplying a package context.
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from world_model import Scene, config
+from world_model import config
 from world_model.adapters import SensorFrame, load_nuscenes_dataset
 from world_model.models import ModelInference
-from world_model.models.consumer import ModelConsumer
 from world_model.models.model_selection import ModelSelection
-from world_model.pipeline.publisher import publish_sensor_frames
-from world_model.pipeline.pubsub import FrameBus
-from world_model.recording.consumer import write_sensor_frames
+from world_model.pipeline.frame_pipeline import start_frame_pipeline_in_thread
 from world_model.recording.webcam_recorder import WebcamRecorder
 from world_model.sensors import live_source
 from world_model.sensors.frame_assembly import assemble_sensor_frames
 from world_model.sensors.sensor_reading import SensorReading
 from world_model.viewer import ViewerPlayback
 from world_model.viewer.web_viewer import WebViewer
-from world_model.viewer.viewer_interface import SceneReceiver
 from world_model.viewer.web_preview import WebPreview
 from world_model.world.builder import WorldBuilder
-
-
-async def run_capture(
-    sensor_frames: AsyncIterable[SensorFrame],
-    write_sensor_frame: Callable[[SensorFrame], None] | None = None,
-    handle_scene: Callable[[Scene], None] | None = None,
-    *,
-    viewer: SceneReceiver | None = None,
-    recorder_capacity: int = config.RECORDER_CAPACITY,
-    recording_interval_s: float = 0,
-    stop_capture: asyncio.Event | None = None,
-    builder: WorldBuilder = WorldBuilder(),
-    model: ModelInference | None = None,
-) -> int:
-    """Publish once. Only subscribe a recorder when the caller supplies a writer."""
-    bus = FrameBus()
-    model_subscription = bus.subscribe("model", capacity=1, overflow="drop_oldest")
-    model_consumer = ModelConsumer(model=model, builder=builder)
-
-    def deliver(scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
-        if viewer is not None:
-            viewer.receive_scene(scene, frame, processing_ms)
-        if handle_scene is not None:
-            handle_scene(scene)
-
-    async with asyncio.TaskGroup() as tasks:
-        if write_sensor_frame is not None:
-            recording = bus.subscribe("recorder", capacity=recorder_capacity, min_interval_s=recording_interval_s)
-            tasks.create_task(write_sensor_frames(recording, write_sensor_frame))
-        tasks.create_task(model_consumer.run(model_subscription, deliver))
-        publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
-        if stop_capture is not None:
-            async def stop_publisher() -> None:
-                await stop_capture.wait()
-                # Closing the publisher lets the recorder drain all queued frames.
-                publisher.cancel()
-
-            stopper = tasks.create_task(stop_publisher())
-            try:
-                await asyncio.wait({publisher})
-            finally:
-                stopper.cancel()
-
-    source_error = None if publisher.cancelled() else publisher.result()
-    if source_error is not None:
-        raise source_error
-    return model_subscription.dropped
 
 
 async def discover_active_sensors(camera_readings: AsyncIterator[SensorReading]) -> dict[str, SensorReading]:
@@ -114,44 +61,6 @@ async def live_sensor_frames() -> AsyncGenerator[SensorFrame, None]:
         await camera_readings.aclose()
 
 
-@contextmanager
-def capture_worker(
-    receiver: SceneReceiver,
-    frames: AsyncIterable[SensorFrame],
-    builder: WorldBuilder,
-    model: ModelInference | None,
-    write_sensor_frame: Callable[[SensorFrame], None] | None = None,
-    *,
-    recording_interval_s: float = 0,
-    drain_on_close: bool = False,
-):
-    """Run capture in the background and optionally drain the recorder on close."""
-    stop_capture = asyncio.Event() if drain_on_close else None
-
-    async def capture() -> None:
-        try:
-            await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model,
-                              recording_interval_s=recording_interval_s, stop_capture=stop_capture)
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:
-            logging.exception("Viewer capture failed")
-            receiver.finish(exc)
-        else:
-            receiver.finish()
-
-    with asyncio.Runner() as runner:
-        loop = runner.get_loop()
-        task = loop.create_task(capture())
-        worker = threading.Thread(target=loop.run_until_complete, args=(task,), name="viewer-capture")
-        worker.start()
-        try:
-            yield
-        finally:
-            loop.call_soon_threadsafe(stop_capture.set if stop_capture is not None else task.cancel)
-            worker.join()
-
-
 def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
     """Configure stored playback and start the live capture pipeline only on demand."""
     initial = ViewerPlayback(None, "", 0)
@@ -180,7 +89,7 @@ def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
             if active_feed is not None:
                 return
             feed = WebPreview()
-            live_worker.enter_context(capture_worker(feed, live_sensor_frames(), builder, selection))
+            live_worker.enter_context(start_frame_pipeline_in_thread(feed, live_sensor_frames(), builder, selection))
             active_feed = feed
 
         def start_recording() -> None:
@@ -192,7 +101,7 @@ def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
             new_recorder = WebcamRecorder(config.RECORDINGS_ROOT)
             live_worker.close()
             feed = WebPreview()
-            live_worker.enter_context(capture_worker(
+            live_worker.enter_context(start_frame_pipeline_in_thread(
                 feed, live_sensor_frames(), builder, selection, new_recorder.write_sensor_frame,
                 recording_interval_s=config.RECORDING_INTERVAL_S, drain_on_close=True,
             ))
@@ -221,7 +130,7 @@ def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
                            start_live_feed=start_live_feed, stop_live_feed=stop_live_feed,
                            start_recording=start_recording, stop_recording=stop_recording,
                            is_recording=lambda: recorder is not None, model_selection=selection)
-        with capture_worker(viewer, initial.sensor_frames(), builder, selection):
+        with start_frame_pipeline_in_thread(viewer, initial.sensor_frames(), builder, selection):
             viewer.run()
 
 

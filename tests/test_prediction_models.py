@@ -7,7 +7,7 @@ from dataclasses import replace
 import numpy as np
 
 from world_model import Box3D, Scene
-from world_model.__main__ import run_capture
+from world_model.pipeline.frame_pipeline import run_capture
 from world_model.world.builder import WorldBuilder
 from world_model.geometry.transforms import camera_pose_in_rig, project_points
 from world_model.models import BEVFormer, ImageDetection, YoloLidar

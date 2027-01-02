@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.sensor_fixtures import camera_image, mock_camera_readings
-from world_model.__main__ import live_sensor_frames, run_capture
+from world_model.__main__ import live_sensor_frames
+from world_model.pipeline.frame_pipeline import run_capture
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.recording.recorder import RECORDING_VERSION, completed_recordings
 from world_model.recording.webcam_recorder import WebcamRecorder

@@ -89,7 +89,8 @@ flowchart TB
     Main -. configures .-> Session[run_web_viewer]
     Session -. starts website .-> V[WebViewer]
     V -. user selects source .-> N & L
-    Session -. starts background worker .-> C[run_capture]
+    Session -. opens .-> Worker[start_frame_pipeline_in_thread]
+    Worker -. runs on a dedicated thread .-> C[run_capture]
     C -. starts background tasks .-> P & R & M
 
     subgraph Sources["Data Sources (choose one)"]
@@ -110,7 +111,9 @@ flowchart TB
     W -->|Scene + SensorFrame| V
 ```
 
-[run_capture](world_model/__main__.py) subscribes active consumers before starting the [publisher](world_model/pipeline/publisher.py). Each consumer runs as an asyncio task; [ModelConsumer](world_model/models/consumer.py) runs inference and [WorldBuilder](world_model/world/builder.py) sequentially on a worker thread, while the [recorder](world_model/recording/consumer.py) writes on its own worker call. When a finite source ends, the bus closes and capture waits for active queues to drain.
+[start_frame_pipeline_in_thread](world_model/pipeline/frame_pipeline.py) starts a dedicated thread for each active pipeline. When recording stops, it waits for queued writes to finish before the website publishes the recording.
+
+[run_capture](world_model/pipeline/frame_pipeline.py) subscribes active consumers before starting the [publisher](world_model/pipeline/publisher.py). Each consumer runs as an asyncio task; [ModelConsumer](world_model/models/consumer.py) runs inference and [WorldBuilder](world_model/world/builder.py) sequentially on a worker thread, while the [recorder](world_model/recording/consumer.py) writes on its own worker call. When a finite source ends, the bus closes and capture waits for active queues to drain.
 
 | If busy with F1 when F2 & F3 arrive | Behavior |
 | --- | --- |
@@ -274,4 +277,4 @@ Edit [world_model/config.py](world_model/config.py) and restart for persistent c
 
 The application always starts the website. Open the base URL to see **Saved recordings**. Select **Live sensors** to open the camera, then **Record** to start saving frames. The exploration notebooks still use Matplotlib for plots.
 
-For pipeline tests, call `run_capture(frames, write_sensor_frame=recorder.write_sensor_frame)` from an async test and await it before calling `recorder.finish()`. The input stream controls how many frames are delivered. See [the recording tests](tests/test_recording.py) for a two-run example that opens the latest recording through the website.
+For pipeline tests, import `run_capture` from `world_model.pipeline.frame_pipeline`. Call `run_capture(frames, write_sensor_frame=recorder.write_sensor_frame)` from an async test and await it before calling `recorder.finish()`. The input stream controls how many frames are delivered. See [the recording tests](tests/test_recording.py) for a two-run example that opens the latest recording through the website.

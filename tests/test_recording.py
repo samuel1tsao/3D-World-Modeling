@@ -16,7 +16,7 @@ from tests.sensor_fixtures import mock_camera_readings
 
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame, scene_frame_count
 from world_model import __main__ as app
-from world_model.__main__ import run_capture
+from world_model.pipeline.frame_pipeline import run_capture
 from world_model.recording.recorder import (
     RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
 )

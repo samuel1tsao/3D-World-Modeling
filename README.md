@@ -105,10 +105,10 @@ flowchart TB
     N & L --> P[publish_sensor_frames]
     P -->|SensorFrame| B[FrameBus]
 
-    B -->|Live recording every ≥ 0.5 s<br/>ordered queue, cap 100| R[Recorder consumer]
+    B -->|Recording subscription<br/>ordered queue, capacity 100| R[write_sensor_frames]
     R --> Out[Saved recording]
 
-    B -->|Latest frame only| M[ModelConsumer.run]
+    B -->|Inference subscription<br/>latest frame only| M[InferenceConsumer.run]
     M -->|No labels, worker thread| I[ModelInference.predict]
     I -->|Predicted Scene| W[WorldBuilder.build]
     M -->|Original frame + labels| W
@@ -121,14 +121,20 @@ flowchart TB
 - **Record** reserves a recording folder, closes preview and reopens the camera with a recorder attached. **Stop** drains accepted frames, publishes a successful run and restarts preview. A failed recording stays out of the library.
 - **Application shutdown** joins the pipeline threads before closing the model loader. Shutting down during capture releases the camera without publishing an unfinished recording. Use **Stop** before quitting to save the run.
 
-[run_capture](world_model/pipeline/frame_pipeline.py) subscribes active consumers before starting the [publisher](world_model/pipeline/publisher.py). Each consumer runs as an asyncio task; [ModelConsumer](world_model/models/consumer.py) runs inference and [WorldBuilder](world_model/world/builder.py) sequentially on a worker thread, while the [recorder](world_model/recording/consumer.py) writes on its own worker call. When a finite source ends, the bus closes and capture waits for active queues to drain.
+### Frame distribution
+
+[run_capture](world_model/pipeline/frame_pipeline.py) creates one frame bus per pipeline and starts the publisher and consumers as separate asyncio tasks. It subscribes inference on every run and recording only when a writer is supplied.
+
+1. The [frame publisher](world_model/pipeline/frame_publisher.py) reads complete `SensorFrame` objects from the source and calls `FrameBus.publish()`.
+2. The [frame bus](world_model/pipeline/frame_bus.py) puts a reference to the same frame in each eligible queue without waiting for processing. Each consumer reads its own `FrameSubscription` with `async for frame in subscription`.
+3. The inference consumer runs prediction and [world building](world_model/world/builder.py) together on a worker thread. With **None** selected it still builds the sensor scene. The recording consumer writes on a separate worker call. When the source ends, the bus closes and both consumers drain their remaining frames.
 
 | If busy with F1 when F2 & F3 arrive | Behavior |
 | --- | --- |
-| **[Recorder](world_model/recording/consumer.py)** | Writes accepted frames in order. Live recording skips frames inside the configured interval before they reach the queue. Overflow stops capture after `100` queued frames (`RECORDER_CAPACITY`). |
-| **[Model consumer](world_model/models/consumer.py)** | Finishes **F1**, drops pending **F2**, and builds **F3** so radar and occupancy stay paired. |
+| **[Recording consumer](world_model/recording/recording_consumer.py)** | Writes accepted frames in order. Live recording skips frames inside the configured interval before they reach the queue. If another eligible frame arrives while the queue is full (`RECORDER_CAPACITY`), capture stops and accepted writes drain before the overflow is reported. |
+| **[Inference consumer](world_model/models/inference_consumer.py)** | Finishes **F1**, drops pending **F2**, and builds **F3** so radar and occupancy stay paired. |
 
-**Live recording** saves the first complete frame immediately. The [recorder subscription](world_model/pipeline/pubsub.py) then accepts the first frame at least \`RECORDING_INTERVAL_S\` after the previous saved frame, using camera timestamps. The default of \`0.5\` seconds limits recording to at most two frames per second. Set it to \`0\` in [config.py](world_model/config.py) to save every frame. Gaps in sensor data stay gaps in the recording.
+**Live recording** saves the first complete frame immediately. The [recorder subscription](world_model/pipeline/frame_bus.py) then accepts the first frame at least `RECORDING_INTERVAL_S` after the previous saved frame, using camera timestamps. The default of `0.5` seconds limits recording to at most two frames per second. Set it to `0` in [config.py](world_model/config.py) to save every frame. Gaps in sensor data stay gaps in the recording.
 
 **Live sensors** still delivers frames to the model and preview pipeline as the camera produces them. **nuScenes dataset** and **Saved recordings** read the frame requested by the website. Choosing a different model keeps the source open.
 

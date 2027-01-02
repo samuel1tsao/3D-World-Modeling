@@ -11,10 +11,10 @@ from contextlib import contextmanager
 from world_model import Scene, config
 from world_model.adapters import SensorFrame
 from world_model.models import ModelInference
-from world_model.models.consumer import ModelConsumer
-from world_model.pipeline.publisher import publish_sensor_frames
-from world_model.pipeline.pubsub import FrameBus
-from world_model.recording.consumer import write_sensor_frames
+from world_model.models.inference_consumer import InferenceConsumer
+from world_model.pipeline.frame_bus import FrameBus
+from world_model.pipeline.frame_publisher import publish_sensor_frames
+from world_model.recording.recording_consumer import write_sensor_frames
 from world_model.viewer.viewer_interface import SceneReceiver
 from world_model.world.builder import WorldBuilder
 
@@ -34,11 +34,11 @@ async def run_capture(
     """Publish frames until the source ends or capture stops, then drain accepted work.
 
     A writer enables the recording queue. Return the number of frames skipped
-    by the model subscription while it was busy.
+    by the inference subscription while it was busy.
     """
     bus = FrameBus()
-    model_subscription = bus.subscribe("model", capacity=1, overflow="drop_oldest")
-    model_consumer = ModelConsumer(model=model, builder=builder)
+    inference_subscription = bus.subscribe("inference", capacity=1, overflow="drop_oldest")
+    inference_consumer = InferenceConsumer(model=model, builder=builder)
 
     def deliver(scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
         if viewer is not None:
@@ -48,9 +48,11 @@ async def run_capture(
 
     async with asyncio.TaskGroup() as tasks:
         if write_sensor_frame is not None:
-            recording = bus.subscribe("recorder", capacity=recorder_capacity, min_interval_s=recording_interval_s)
-            tasks.create_task(write_sensor_frames(recording, write_sensor_frame))
-        tasks.create_task(model_consumer.run(model_subscription, deliver))
+            recording_subscription = bus.subscribe(
+                "recorder", capacity=recorder_capacity, overflow="fail", min_interval_s=recording_interval_s,
+            )
+            tasks.create_task(write_sensor_frames(recording_subscription, write_sensor_frame))
+        tasks.create_task(inference_consumer.run(inference_subscription, deliver))
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
         if stop_capture is not None:
             async def stop_publisher() -> None:
@@ -67,7 +69,7 @@ async def run_capture(
     source_error = None if publisher.cancelled() else publisher.result()
     if source_error is not None:
         raise source_error
-    return model_subscription.dropped
+    return inference_subscription.dropped
 
 
 @contextmanager

@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from world_model import Scene
 from world_model.adapters import SensorFrame
-from world_model.pipeline.pubsub import Subscription
+from world_model.pipeline.frame_bus import FrameSubscription
 from world_model.world.builder import WorldBuilder
 from .interface import ModelInference
 
@@ -15,13 +15,15 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
-class ModelConsumer:
-    """Use the selected model and world builder for each frame on this subscription."""
+class InferenceConsumer:
+    """Build a scene for each delivered frame, with predictions when a model is selected."""
 
     model: ModelInference | None
     builder: WorldBuilder
 
-    async def run(self, subscription: Subscription, handle_scene: Callable[[Scene, SensorFrame, float], None]) -> None:
+    async def run(
+        self, subscription: FrameSubscription, handle_scene: Callable[[Scene, SensorFrame, float], None],
+    ) -> None:
         """Deliver geometry with its exact source, even when queued frames were skipped."""
         async for frame in subscription:
             started = time.perf_counter()

@@ -199,6 +199,30 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recorded, [first.frame_id, "second", "third"])
         self.assertEqual([world.frame_id for world in scenes], [first.frame_id, "third"])
 
+    async def test_stalled_recorder_does_not_delay_inference(self):
+        first = await anext(assemble_sensor_frames(mock_sensor_readings(1)))
+        second = replace(first, frame_id="second")
+        writing, predicted_second = threading.Event(), threading.Event()
+        recorded = []
+
+        async def source():
+            yield first
+            self.assertTrue(await asyncio.to_thread(writing.wait, 2))
+            yield second
+
+        def slow_write(frame):
+            if frame is first:
+                writing.set()
+                self.assertTrue(predicted_second.wait(2))
+            recorded.append(frame.frame_id)
+
+        def predict(frame):
+            if frame.frame_id == second.frame_id:
+                predicted_second.set()
+
+        await run_capture(source(), slow_write, model=Mock(predict=predict))
+        self.assertEqual(recorded, [first.frame_id, second.frame_id])
+
     async def test_source_error_drains_frames(self):
         async def source():
             yield await anext(assemble_sensor_frames(mock_sensor_readings(1)))

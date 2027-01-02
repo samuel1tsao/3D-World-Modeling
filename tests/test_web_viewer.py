@@ -22,7 +22,7 @@ from world_model import Box3D, __main__ as app
 from world_model.models import BEVFormer
 from world_model.models.yolo_depth import ImageDetection, YoloMetricDepth
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
-from world_model.models.consumer import ModelConsumer
+from world_model.models.inference_consumer import InferenceConsumer
 from world_model.pipeline.frame_pipeline import run_capture
 from world_model.recording.recorder import NuScenesRecorder, RECORDING_VERSION
 from world_model.sensors.recorded_scene_reader import RecordedScene
@@ -159,12 +159,12 @@ class WebViewerReplayTests(unittest.TestCase):
             before = file_hashes(output)
             older_before = file_hashes(older)
             dataset = load_nuscenes_dataset(output, RECORDING_VERSION)
-            # Compare the browser response with the model consumer output when inference is disabled.
+            # Compare the browser response with the inference consumer output when inference is disabled.
             sensor_frame = read_sensor_frame(dataset, "scene-0061", 1)
             first_us = read_sensor_frame(dataset, "scene-0061", 0).reference_timestamp_us
             last_us = read_sensor_frame(dataset, "scene-0061", 2).reference_timestamp_us
             builder = WorldBuilder(max_range_m=30, lidar_stride=3)
-            expected = ModelConsumer(model=None, builder=builder).process_frame(sensor_frame)
+            expected = InferenceConsumer(model=None, builder=builder).process_frame(sensor_frame)
             serve = HTTPServer.serve_forever
 
             def interact(server):

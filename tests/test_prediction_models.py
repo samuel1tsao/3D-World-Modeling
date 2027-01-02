@@ -110,7 +110,7 @@ class PredictionTests(unittest.IsolatedAsyncioTestCase):
             def predict(self, frame):
                 return Scene(frame_id="old-frame")
 
-        with self.assertLogs("world_model.models.consumer", level="ERROR") as logs:
+        with self.assertLogs("world_model.models.inference_consumer", level="ERROR") as logs:
             await self.capture(StaleModel())
         self.assertIn(self.frame.frame_id, logs.output[0])
         self.assertIsNone(self.scenes[0].occupancy_grid)

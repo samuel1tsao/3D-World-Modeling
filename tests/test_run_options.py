@@ -25,7 +25,7 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(settings["port"], 9876)
             self.assertEqual(settings["reader"].recordings_root, Path("example"))
             self.assertEqual(settings["fps"], 6)
-            self.assertEqual(settings["model_selection"].status()["active"], "none")
+            self.assertEqual(settings["active_model"].status()["active"], "none")
             load.assert_not_called()
             camera.assert_not_called()
 

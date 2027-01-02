@@ -115,11 +115,12 @@ class YoloMetricDepth:
 
 def load_yolo_detector(detector_file: Path) -> Callable[[np.ndarray], Iterable[ImageDetection]]:
     """Load YOLO once and return a function that finds objects in an RGB image."""
+    if not detector_file.is_file():
+        raise FileNotFoundError(f"Missing YOLO weights: {detector_file}")
+
     from PIL import Image
     from ultralytics import YOLO
 
-    if not detector_file.is_file():
-        raise SystemExit(f"Missing YOLO weights: {detector_file}")
     detector = YOLO(str(detector_file))
 
     def detect(image: np.ndarray) -> Iterable[ImageDetection]:

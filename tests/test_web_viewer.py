@@ -129,7 +129,7 @@ class WebViewerReplayTests(unittest.TestCase):
                 worker.join(5)
 
         with tempfile.TemporaryDirectory() as folder, patch.object(HTTPServer, "serve_forever", interact), \
-                patch("world_model.models.model_selection.load_yolo_metric_depth", return_value=model):
+                patch("world_model.models.model_loader.load_yolo_metric_depth", return_value=model):
             output = Path(folder) / "2026_12_23_100001"
             source = load_nuscenes_dataset(ROOT)
             recorder = NuScenesRecorder(output, source_dataset=source, source_scene="scene-0061")

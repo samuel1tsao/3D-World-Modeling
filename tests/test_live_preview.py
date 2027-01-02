@@ -266,7 +266,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(get("viewer?source=replay")["recordings"], [saved])
 
         with patch("world_model.sensors.webcam_source.read_camera", camera_readings), \
-                patch("world_model.models.model_selection.load_web_model", side_effect=load):
+                patch("world_model.models.model_inference.load_model", side_effect=load):
             self.run_preview(check, recordings=1)
 
     def test_live_world_output_matches_camera_frame(self):

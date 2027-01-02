@@ -9,7 +9,7 @@ from world_model import Scene
 from world_model.adapters import SensorFrame
 from world_model.pipeline.frame_bus import FrameSubscription
 from world_model.world.builder import WorldBuilder
-from .interface import ModelInference
+from .model_inference import ModelInference
 
 logger = logging.getLogger(__name__)
 

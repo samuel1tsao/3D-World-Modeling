@@ -15,8 +15,7 @@ if not __package__:
 
 from world_model import config
 from world_model.live_capture_session import LiveCaptureSession
-from world_model.models import ModelInference
-from world_model.models.model_selection import ModelSelection
+from world_model.models import ActiveModel, ModelInference
 from world_model.pipeline.frame_pipeline import start_frame_pipeline_in_thread
 from world_model.sensors.recorded_scene_reader import RecordedSceneReader
 from world_model.viewer.frame_requests import FrameRequests
@@ -30,17 +29,20 @@ def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
     requests = FrameRequests()
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-loader") as loader:
-        selection = ModelSelection(loader, config.WEIGHTS_ROOT, model)
+        active_model = ActiveModel(loader, config.WEIGHTS_ROOT, model)
         live_session = LiveCaptureSession(
-            builder, selection, recordings_root=config.RECORDINGS_ROOT,
+            builder, active_model, recordings_root=config.RECORDINGS_ROOT,
             recording_interval_s=config.RECORDING_INTERVAL_S,
         )
         viewer = WebViewer(
             requests=requests, reader=reader, scene=config.NUSCENES_SCENE, start_frame=config.START_FRAME,
             port=config.WEB_PORT, max_range_m=builder.max_range_m, fps=config.FPS,
-            live_session=live_session, model_selection=selection,
+            live_session=live_session, active_model=active_model,
         )
-        with closing(live_session), start_frame_pipeline_in_thread(viewer, requests.sensor_frames(), builder, selection):
+        with (
+            closing(live_session),
+            start_frame_pipeline_in_thread(viewer, requests.sensor_frames(), builder, active_model),
+        ):
             viewer.run()
 
 

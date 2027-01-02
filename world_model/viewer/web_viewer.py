@@ -16,7 +16,7 @@ import numpy as np
 from world_model import Box3D, Scene
 from world_model.adapters import SensorFrame
 from world_model.live_capture_session import LiveCaptureSession
-from world_model.models.model_selection import ModelSelection
+from world_model.models import ActiveModel
 from world_model.recording.archive import write_recording_zip
 from world_model.recording.recorder import delete_completed_recording
 from world_model.sensors.recorded_scene_reader import RecordedScene, RecordedSceneReader
@@ -32,7 +32,7 @@ def box_edges_xy(boxes: tuple[Box3D, ...]) -> list:
 def make_handler(preview: WebPreview, requests: FrameRequests, reader: RecordedSceneReader,
                  scene: str, start_frame: int, *, max_range_m: float | None, fps: float,
                  live_session: LiveCaptureSession | None = None,
-                 model_selection: ModelSelection | None = None):
+                 active_model: ActiveModel | None = None):
     """Live clients sample the latest result. Replay requests a specific frame."""
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError("FPS must be positive and finite")
@@ -111,19 +111,18 @@ def make_handler(preview: WebPreview, requests: FrameRequests, reader: RecordedS
             if not self.local_action_allowed():
                 self.json_response(403, {"error": "Model selection requires the local viewer"})
                 return
-            if model_selection is None:
+            if active_model is None:
                 self.json_response(404, {"error": "Model selection is unavailable"})
                 return
             name = parse_qs(request.query).get("name", [""])[0]
-            if name not in model_selection.options:
-                self.json_response(400, {"error": "Unknown model"})
-                return
             try:
-                model_selection.request(name)
+                active_model.request_model_change(name)
+            except ValueError as error:
+                self.json_response(400, {"error": str(error)})
             except RuntimeError as error:
                 self.json_response(409, {"error": str(error)})
             else:
-                self.json_response(200, model_selection.status())
+                self.json_response(200, active_model.status())
 
         def do_POST(self) -> None:
             request = urlsplit(self.path)
@@ -178,8 +177,8 @@ def make_handler(preview: WebPreview, requests: FrameRequests, reader: RecordedS
             if request.path == "/":
                 page = Path(__file__).with_name("web_viewer.html").read_bytes()
                 self.respond(200, page, "text/html; charset=utf-8")
-            elif request.path == "/api/model" and model_selection is not None:
-                self.json_response(200, model_selection.status())
+            elif request.path == "/api/model" and active_model is not None:
+                self.json_response(200, active_model.status())
             elif request.path == "/api/viewer" or (not live and request.path == "/api/replay"):
                 try:
                     source = self.selected_scene(selected_mode, query) if not live else None
@@ -316,7 +315,7 @@ class WebViewer:
     def __init__(self, requests: FrameRequests, reader: RecordedSceneReader, scene: str, start_frame: int = 0, *,
                  port: int, max_range_m: float | None, fps: float,
                  live_session: LiveCaptureSession | None = None,
-                 model_selection: ModelSelection | None = None) -> None:
+                 active_model: ActiveModel | None = None) -> None:
         self.requests = requests
         self.reader = reader
         self.preview = WebPreview()
@@ -326,7 +325,7 @@ class WebViewer:
         self.max_range_m = max_range_m
         self.fps = fps
         self.live_session = live_session
-        self.model_selection = model_selection
+        self.active_model = active_model
 
     def receive_scene(self, scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
         request_id = self.requests.request_id_for(frame)
@@ -341,7 +340,7 @@ class WebViewer:
         """Serve browser requests on the calling thread until interrupted."""
         handler = make_handler(self.preview, self.requests, self.reader, self.scene, self.start_frame,
                                max_range_m=self.max_range_m, fps=self.fps,
-                               live_session=self.live_session, model_selection=self.model_selection)
+                               live_session=self.live_session, active_model=self.active_model)
         with HTTPServer(("127.0.0.1", self.port), handler) as server:
             print(f"Browser viewer at http://127.0.0.1:{server.server_port} (Ctrl+C to stop)", flush=True)
             try:

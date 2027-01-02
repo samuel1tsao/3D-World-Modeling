@@ -1,5 +1,5 @@
 """Model inference implementations."""
-from .interface import ModelInference
+from .model_inference import ActiveModel, ModelInference
 from .bevformer import BEVFormer
 from .yolo_depth import ImageDetection, YoloLidar
 

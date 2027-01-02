@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -65,6 +66,29 @@ class LivePreviewTests(unittest.TestCase):
         ):
             app.main()
             camera.assert_not_called()
+
+    def test_live_recording_uses_configured_spacing_and_resets_on_each_start(self):
+        async def camera_readings():
+            first = await anext(mock_camera_readings(1))
+            for timestamp in (0, 100_000, 250_000, 499_999, 500_000):
+                yield replace(first, timestamp_us=timestamp)
+            await asyncio.Event().wait()
+
+        def check(get):
+            for _ in range(2):
+                self.wait_for(get, lambda frame: frame.get("image"))
+                get("live-recording", method="POST")
+                self.wait_for(get, lambda frame: frame.get("timestamps", {}).get("camera") == 500_000)
+                saved = get("live-recording", method="DELETE")["saved_recording"]
+                query = f"source=replay&recording={saved}"
+                self.assertEqual(get(f"viewer?{query}")["count"], 3)
+                for index, expected in enumerate((0, 250_000, 500_000)):
+                    replay = get(f"frame?{query}&index={index}")
+                    self.assertEqual(replay["timestamps"]["camera"], expected)
+
+        with patch.object(app.config, "RECORDING_INTERVAL_S", 0.25), \
+                patch.object(app.live_source, "read_camera", camera_readings):
+            self.run_preview(check, recordings=2)
 
     def test_recording_stops_drains_and_opens_from_saved_recordings(self):
         async def camera_readings():

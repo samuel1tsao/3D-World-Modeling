@@ -100,7 +100,7 @@ flowchart TB
     N & L --> P[publish_sensor_frames]
     P -->|SensorFrame| B[FrameBus]
 
-    B -->|While recording<br/>ordered queue, cap 100| R[Recorder consumer]
+    B -->|Live recording every ≥ 0.5 s<br/>ordered queue, cap 100| R[Recorder consumer]
     R --> Out[Saved recording]
 
     B -->|Latest frame only| M[ModelConsumer.run]
@@ -114,10 +114,12 @@ flowchart TB
 
 | If busy with F1 when F2 & F3 arrive | Behavior |
 | --- | --- |
-| **[Recorder](world_model/recording/consumer.py)** | Writes **F1, F2, F3** in order. Overflow stops capture after `100` queued frames (`RECORDER_CAPACITY`). |
+| **[Recorder](world_model/recording/consumer.py)** | Writes accepted frames in order. Live recording skips frames inside the configured interval before they reach the queue. Overflow stops capture after `100` queued frames (`RECORDER_CAPACITY`). |
 | **[Model consumer](world_model/models/consumer.py)** | Finishes **F1**, drops pending **F2**, and builds **F3** so radar and occupancy stay paired. |
 
-**Live sensors** delivers frames as the camera produces them. **nuScenes dataset** and **Saved recordings** read the frame requested by the website. Choosing a different model keeps the source open.
+**Live recording** saves the first complete frame immediately. The [recorder subscription](world_model/pipeline/pubsub.py) then accepts the first frame at least \`RECORDING_INTERVAL_S\` after the previous saved frame, using camera timestamps. The default of \`0.5\` seconds limits recording to at most two frames per second. Set it to \`0\` in [config.py](world_model/config.py) to save every frame. Gaps in sensor data stay gaps in the recording.
+
+**Live sensors** still delivers frames to the model and preview pipeline as the camera produces them. **nuScenes dataset** and **Saved recordings** read the frame requested by the website. Choosing a different model keeps the source open.
 
 ---
 
@@ -244,7 +246,7 @@ flowchart LR
     Dir --> Rep[Saved recordings]
 ```
 
-Each capture writes a timestamped folder (suffixes like `_1` avoid same-second collisions). The [nuScenes recorder](world_model/recording/recorder.py) copies front camera, front radar, roof LiDAR, calibration, poses, and maps while omitting annotations and intermediate sweeps. The [webcam recorder](world_model/recording/webcam_recorder.py) writes each original MJPEG packet as a separate `.jpg` file with placeholder identity poses and a blank map. Only completed runs are published.
+Each capture writes a timestamped folder (suffixes like `_1` avoid same-second collisions). The [nuScenes recorder](world_model/recording/recorder.py) copies front camera, front radar, roof LiDAR, calibration, poses, and maps while omitting annotations and intermediate sweeps. The [webcam recorder](world_model/recording/webcam_recorder.py) writes each selected MJPEG packet as a separate `.jpg` file with placeholder identity poses and a blank map. Only completed runs are published.
 
 ### Web viewer controls
 

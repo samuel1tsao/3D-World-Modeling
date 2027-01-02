@@ -21,3 +21,4 @@ FPS = 2.0
 NUSCENES_SCENE = "scene-0061"
 START_FRAME = 0
 RECORDER_CAPACITY = 100
+RECORDING_INTERVAL_S = 0.5  # Minimum spacing for live recordings. Set to 0 to save every frame.

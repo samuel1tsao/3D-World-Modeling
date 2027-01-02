@@ -1,5 +1,6 @@
 """Broadcast complete frames on one asyncio loop."""
 import asyncio
+import math
 
 import numpy as np
 
@@ -11,9 +12,11 @@ class SubscriptionClosed(Exception):
 
 
 class Subscription:
-    def __init__(self, name, capacity, overflow, unsubscribe):
+    def __init__(self, name, capacity, overflow, unsubscribe, min_interval_s: float):
         self._unsubscribe = unsubscribe
         self.name = name
+        self._min_interval_us = math.ceil(min_interval_s * 1_000_000)
+        self._next_timestamp_us: int | None = None
         self.capacity = capacity
         self.overflow = overflow
         self.closed = self.failed = False
@@ -25,7 +28,11 @@ class Subscription:
     def depth(self):
         return self._queue.qsize() - int(self.closed)
 
-    def _enqueue(self, event):
+    def _enqueue(self, event: SensorFrame) -> bool:
+        # Sample by capture time before checking queue space. A skipped frame is not an overflow.
+        if self._next_timestamp_us is not None and event.reference_timestamp_us < self._next_timestamp_us:
+            return True
+
         if self.depth == self.capacity:
             self.dropped += 1
             if self.overflow == "fail":
@@ -36,6 +43,8 @@ class Subscription:
             self._queue.task_done()
 
         self._queue.put_nowait(event)
+        if self._min_interval_us:
+            self._next_timestamp_us = event.reference_timestamp_us + self._min_interval_us
         self.high_water_mark = max(self.high_water_mark, self.depth)
         return True
 
@@ -71,12 +80,14 @@ class FrameBus:
         self._subscriptions = {}
         self.closed = False
 
-    def subscribe(self, name, *, capacity=100, overflow="fail"):
+    def subscribe(self, name, *, capacity=100, overflow="fail", min_interval_s: float = 0) -> Subscription:
         if self.closed or not name or name in self._subscriptions:
             raise ValueError("Bus closed or subscriber name unavailable")
         if type(capacity) is not int or capacity < 1 or overflow not in ("fail", "drop_oldest"):
             raise ValueError("Invalid subscription capacity or overflow policy")
-        subscription = Subscription(name, capacity, overflow, self._subscriptions.pop)
+        if not math.isfinite(min_interval_s) or min_interval_s < 0:
+            raise ValueError("Minimum frame interval must be finite and nonnegative")
+        subscription = Subscription(name, capacity, overflow, self._subscriptions.pop, min_interval_s)
         self._subscriptions[name] = subscription
         return subscription
 

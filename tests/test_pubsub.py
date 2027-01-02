@@ -32,6 +32,33 @@ class BroadcastTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SubscriptionClosed):
             await recorder.get()
 
+    async def test_sampling_skips_frames_before_overflow_and_leaves_other_subscribers_alone(self):
+        first = await anext(assemble_sensor_frames(mock_sensor_readings(1)))
+        bus = FrameBus()
+        recorder = bus.subscribe("recorder", capacity=1, min_interval_s=0.5)
+        model = bus.subscribe("model", capacity=1)
+        # A 1 kHz source fills the recorder immediately. Only the model drains during the first 500 ms.
+        for timestamp in range(0, 500_000, 1000):
+            frame = replace(first, reference_timestamp_us=timestamp)
+            self.assertEqual(bus.publish(frame), ())
+            self.assertIs(await model.get(), frame)
+        self.assertEqual(recorder.dropped, 0)
+        self.assertEqual((await recorder.get()).reference_timestamp_us, 0)
+
+        for timestamp in (500_000, 2_000_000, 2_499_999, 2_500_000):
+            frame = replace(first, reference_timestamp_us=timestamp)
+            self.assertEqual(bus.publish(frame), ())
+            self.assertIs(await model.get(), frame)
+            if timestamp == 2_499_999:
+                self.assertEqual(recorder.depth, 0)
+            else:
+                self.assertIs(await recorder.get(), frame)
+
+    def test_invalid_sampling_interval(self):
+        for interval in (-1, float("nan"), float("inf")):
+            with self.subTest(interval=interval), self.assertRaises(ValueError):
+                FrameBus().subscribe("recorder", min_interval_s=interval)
+
     async def test_unsubscribe_and_shutdown_wake_readers(self):
         bus = FrameBus()
         sub = bus.subscribe("one")

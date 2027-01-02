@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable
@@ -41,6 +42,7 @@ async def run_capture(
     *,
     viewer: SceneReceiver | None = None,
     recorder_capacity: int = config.RECORDER_CAPACITY,
+    recording_interval_s: float = 0,
     stop_capture: asyncio.Event | None = None,
     builder: WorldBuilder = WorldBuilder(),
     model: ModelInference | None = None,
@@ -58,7 +60,7 @@ async def run_capture(
 
     async with asyncio.TaskGroup() as tasks:
         if write_sensor_frame is not None:
-            recording = bus.subscribe("recorder", capacity=recorder_capacity)
+            recording = bus.subscribe("recorder", capacity=recorder_capacity, min_interval_s=recording_interval_s)
             tasks.create_task(write_sensor_frames(recording, write_sensor_frame))
         tasks.create_task(model_consumer.run(model_subscription, deliver))
         publisher = tasks.create_task(publish_sensor_frames(sensor_frames, bus))
@@ -120,6 +122,7 @@ def capture_worker(
     model: ModelInference | None,
     write_sensor_frame: Callable[[SensorFrame], None] | None = None,
     *,
+    recording_interval_s: float = 0,
     drain_on_close: bool = False,
 ):
     """Run capture in the background and optionally drain the recorder on close."""
@@ -128,7 +131,7 @@ def capture_worker(
     async def capture() -> None:
         try:
             await run_capture(frames, write_sensor_frame, viewer=receiver, builder=builder, model=model,
-                              stop_capture=stop_capture)
+                              recording_interval_s=recording_interval_s, stop_capture=stop_capture)
         except asyncio.CancelledError:
             return
         except Exception as exc:
@@ -190,7 +193,8 @@ def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
             live_worker.close()
             feed = WebPreview()
             live_worker.enter_context(capture_worker(
-                feed, live_sensor_frames(), builder, selection, new_recorder.write_sensor_frame, drain_on_close=True,
+                feed, live_sensor_frames(), builder, selection, new_recorder.write_sensor_frame,
+                recording_interval_s=config.RECORDING_INTERVAL_S, drain_on_close=True,
             ))
             active_feed = feed
             recorder = new_recorder
@@ -229,6 +233,8 @@ def main(*, model: ModelInference | None = None) -> None:
                  config.RECORDINGS_ROOT, config.WEIGHTS_ROOT)
     if config.LIDAR_STRIDE < 1 or config.FPS <= 0:
         raise ValueError("LIDAR_STRIDE and FPS must be positive")
+    if not math.isfinite(config.RECORDING_INTERVAL_S) or config.RECORDING_INTERVAL_S < 0:
+        raise ValueError("RECORDING_INTERVAL_S must be finite and nonnegative")
     if not 0 <= config.WEB_PORT <= 65535:
         raise ValueError("WEB_PORT (WORLD_MODEL_PORT) must be between 0 and 65535")
     builder = WorldBuilder(

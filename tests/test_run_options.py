@@ -15,15 +15,15 @@ class StartupTests(unittest.TestCase):
     def test_website_starts_without_opening_sensors_or_loading_a_model(self):
         with (
             patch.object(app, "WebViewer") as viewer,
-            patch.object(app, "load_nuscenes_dataset") as load,
-            patch.object(app.live_source, "read_camera") as camera,
+            patch("world_model.sensors.recorded_scene_reader.load_nuscenes_dataset") as load,
+            patch("world_model.sensors.webcam_source.read_camera") as camera,
             patch.multiple(config, WEB_PORT=9876, RECORDINGS_ROOT=Path("example"), FPS=6),
         ):
             app.main()
             viewer.return_value.run.assert_called_once_with()
             settings = viewer.call_args.kwargs
             self.assertEqual(settings["port"], 9876)
-            self.assertEqual(settings["recordings_root"], Path("example"))
+            self.assertEqual(settings["reader"].recordings_root, Path("example"))
             self.assertEqual(settings["fps"], 6)
             self.assertEqual(settings["model_selection"].status()["active"], "none")
             load.assert_not_called()

@@ -8,13 +8,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.sensor_fixtures import camera_image, mock_camera_readings
-from world_model.__main__ import live_sensor_frames
 from world_model.pipeline.frame_pipeline import run_capture
 from world_model.adapters import load_nuscenes_dataset, read_sensor_frame
 from world_model.recording.recorder import RECORDING_VERSION, completed_recordings
 from world_model.recording.webcam_recorder import WebcamRecorder
+from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.viewer.playback import ViewerPlayback
+from world_model.sensors.recorded_scene_reader import RecordedScene
 
 
 async def webcam_frames(count):
@@ -37,7 +37,7 @@ class WebcamRecorderTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             recorder = WebcamRecorder(Path(folder))
             with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
-                    patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera), \
+                    patch("world_model.sensors.webcam_source.cv2.VideoCapture", return_value=camera), \
                     patch("PIL.JpegImagePlugin.JpegImageFile.load", side_effect=AssertionError("decoded JPEG")):
                 await run_capture(one_frame(), recorder.write_sensor_frame)
                 recorder.finish()
@@ -70,24 +70,19 @@ class WebcamRecorderTests(unittest.IsolatedAsyncioTestCase):
             dataset = load_nuscenes_dataset(recorder.output, RECORDING_VERSION)
             self.assertEqual(len(dataset.sample_data), 2)
             self.assertEqual([sensor["channel"] for sensor in dataset.sensor], ["CAM_FRONT"])
-            playback = ViewerPlayback(dataset, dataset.scene[0]["name"], len(frames))
-            self.assertEqual(playback.time_bounds_us(), (100, 500100))
-            stream = playback.sensor_frames()
-            try:
-                for index, expected in enumerate(frames):
-                    playback.request_frame(index)
-                    actual = await anext(stream)
-                    self.assertEqual(actual.frame_id, expected.frame_id)
-                    self.assertEqual(actual.reference_timestamp_us, expected.reference_timestamp_us)
-                    self.assertEqual(actual.capture_timestamps_us, expected.capture_timestamps_us)
-                    self.assertEqual(actual.calibration_version, expected.calibration_version)
-                    np.testing.assert_array_equal(actual.image_rgb, expected.image_rgb)
-                    np.testing.assert_array_equal(actual.camera_intrinsics, expected.camera_intrinsics)
-                    np.testing.assert_allclose(actual.rig_to_camera, expected.rig_to_camera, atol=1e-12)
-                    self.assertEqual(actual.radar_points_xyz_m.shape, (0, 3))
-                    self.assertEqual(actual.lidar_points_xyz_m.shape, (0, 3))
-            finally:
-                await stream.aclose()
+            scene = RecordedScene(dataset, dataset.scene[0]["name"])
+            self.assertEqual(scene.time_bounds_us(), (100, 500100))
+            for index, expected in enumerate(frames):
+                actual = await scene.read_frame(index)
+                self.assertEqual(actual.frame_id, expected.frame_id)
+                self.assertEqual(actual.reference_timestamp_us, expected.reference_timestamp_us)
+                self.assertEqual(actual.capture_timestamps_us, expected.capture_timestamps_us)
+                self.assertEqual(actual.calibration_version, expected.calibration_version)
+                np.testing.assert_array_equal(actual.image_rgb, expected.image_rgb)
+                np.testing.assert_array_equal(actual.camera_intrinsics, expected.camera_intrinsics)
+                np.testing.assert_allclose(actual.rig_to_camera, expected.rig_to_camera, atol=1e-12)
+                self.assertEqual(actual.radar_points_xyz_m.shape, (0, 3))
+                self.assertEqual(actual.lidar_points_xyz_m.shape, (0, 3))
             self.assertEqual(list(root.iterdir()), [recorder.output])
 
     async def test_failed_image_write_keeps_partial_run_out_of_replay(self):

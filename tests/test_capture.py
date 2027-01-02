@@ -9,10 +9,10 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from world_model.__main__ import live_sensor_frames
 from world_model.pipeline.frame_pipeline import run_capture
 from world_model.adapters import SensorFrame
 from world_model.world.builder import WorldBuilder
+from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
 from world_model.sensors.frame_assembly import FrameAssembler, assemble_sensor_frames
 from tests.sensor_fixtures import camera_image, mock_sensor_readings
 from world_model.sensors.sensor_reading import SensorReading
@@ -31,8 +31,8 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         buffer = np.frombuffer(packets[0], np.uint8).copy()
         camera.read.side_effect = [(True, buffer.reshape(1, -1)), (True, np.frombuffer(packets[1], np.uint8))]
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
-                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera) as opened, \
-                patch("world_model.__main__.assemble_sensor_frames", wraps=assemble_sensor_frames) as assemble:
+                patch("world_model.sensors.webcam_source.cv2.VideoCapture", return_value=camera) as opened, \
+                patch("world_model.sensors.live_sensor_frame_stream.assemble_sensor_frames", wraps=assemble_sensor_frames) as assemble:
             async with aclosing(live_sensor_frames()) as stream:
                 frames = [await anext(stream), await anext(stream)]
         self.assertEqual(assemble.call_args.kwargs["active_channels"], {"camera"})
@@ -51,7 +51,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         camera = Mock()
         camera.read.return_value = False, None
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
-                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera), \
+                patch("world_model.sensors.webcam_source.cv2.VideoCapture", return_value=camera), \
                 self.assertRaisesRegex(OSError, "No image"):
             await anext(live_sensor_frames())
         camera.release.assert_called_once()
@@ -63,7 +63,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             camera.read.return_value = True, packet
             with self.subTest(shape=packet.shape), \
                     patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
-                    patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera), \
+                    patch("world_model.sensors.webcam_source.cv2.VideoCapture", return_value=camera), \
                     self.assertRaisesRegex(OSError, "JPEG"):
                 await anext(live_sensor_frames())
             camera.release.assert_called_once()
@@ -73,7 +73,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         packet = camera_image(np.zeros((2, 2, 3), np.uint8), "JPEG").data
         camera.read.return_value = True, np.frombuffer(packet, np.uint8)
         with patch.object(Path, "glob", return_value=iter([Path("/dev/video4")])), \
-                patch("world_model.sensors.live_source.cv2.VideoCapture", return_value=camera):
+                patch("world_model.sensors.webcam_source.cv2.VideoCapture", return_value=camera):
             frames = live_sensor_frames()
             frame = await anext(frames)
             self.assertEqual(set(frame.capture_timestamps_us), {"camera"})

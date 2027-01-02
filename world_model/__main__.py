@@ -5,9 +5,8 @@ from __future__ import annotations
 import logging
 import math
 import sys
-from collections.abc import AsyncGenerator, AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, aclosing
+from contextlib import ExitStack
 from pathlib import Path
 
 # Editors can run this file directly without supplying a package context.
@@ -15,58 +14,22 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from world_model import config
-from world_model.adapters import SensorFrame, load_nuscenes_dataset
 from world_model.models import ModelInference
 from world_model.models.model_selection import ModelSelection
 from world_model.pipeline.frame_pipeline import start_frame_pipeline_in_thread
 from world_model.recording.webcam_recorder import WebcamRecorder
-from world_model.sensors import live_source
-from world_model.sensors.frame_assembly import assemble_sensor_frames
-from world_model.sensors.sensor_reading import SensorReading
-from world_model.viewer import ViewerPlayback
+from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
+from world_model.sensors.recorded_scene_reader import RecordedSceneReader
+from world_model.viewer.frame_requests import FrameRequests
 from world_model.viewer.web_viewer import WebViewer
 from world_model.viewer.web_preview import WebPreview
 from world_model.world.builder import WorldBuilder
 
 
-async def discover_active_sensors(camera_readings: AsyncIterator[SensorReading]) -> dict[str, SensorReading]:
-    """Return the first reading from each active sensor, keyed by channel."""
-    # The webcam is the only supported live device. Require a successful first read.
-    first_image = await anext(camera_readings)
-    return {first_image.channel: first_image}
-
-
-async def live_sensor_frames() -> AsyncGenerator[SensorFrame, None]:
-    """Yield assembled SensorFrames from the readings of active live sensors."""
-    camera_readings = live_source.read_camera()
-    try:
-        first_readings = await discover_active_sensors(camera_readings)
-        active_channels = set(first_readings)
-        image = first_readings["camera"].data
-        logging.info("Active sensors %s, camera %dx%d", sorted(active_channels), image.width, image.height)
-
-        async def sensor_readings() -> AsyncIterator[SensorReading]:
-            # Send the readings used for discovery before asking for more.
-            for reading in first_readings.values():
-                yield reading
-            async for reading in camera_readings:
-                yield reading
-
-        frames = assemble_sensor_frames(sensor_readings(), active_channels=active_channels)
-        async with aclosing(frames):
-            async for frame in frames:
-                yield frame
-    finally:
-        # Closing the stream waits for any pending USB read, then releases the camera.
-        await camera_readings.aclose()
-
-
 def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
-    """Configure stored playback and start the live capture pipeline only on demand."""
-    initial = ViewerPlayback(None, "", 0)
-
-    def load_nuscenes():
-        return load_nuscenes_dataset(config.NUSCENES_ROOT, version=config.NUSCENES_VERSION)
+    """Set up recorded scene requests and start live capture only on demand."""
+    reader = RecordedSceneReader(config.RECORDINGS_ROOT, config.NUSCENES_ROOT, config.NUSCENES_VERSION)
+    requests = FrameRequests()
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-loader") as loader, ExitStack() as live_worker:
         selection = ModelSelection(loader, config.WEIGHTS_ROOT, model)
@@ -124,13 +87,14 @@ def run_web_viewer(builder: WorldBuilder, model: ModelInference | None) -> None:
                 active_feed = None
                 start_live_feed()
 
-        viewer = WebViewer(initial, config.NUSCENES_SCENE, start_frame=config.START_FRAME, port=config.WEB_PORT,
-                           max_range_m=builder.max_range_m, fps=config.FPS, recordings_root=config.RECORDINGS_ROOT,
-                           load_nuscenes=load_nuscenes, live_feed=live_feed,
+        viewer = WebViewer(requests=requests, reader=reader, scene=config.NUSCENES_SCENE,
+                           start_frame=config.START_FRAME,
+                           port=config.WEB_PORT, max_range_m=builder.max_range_m, fps=config.FPS,
+                           live_feed=live_feed,
                            start_live_feed=start_live_feed, stop_live_feed=stop_live_feed,
                            start_recording=start_recording, stop_recording=stop_recording,
                            is_recording=lambda: recorder is not None, model_selection=selection)
-        with start_frame_pipeline_in_thread(viewer, initial.sensor_frames(), builder, selection):
+        with start_frame_pipeline_in_thread(viewer, requests.sensor_frames(), builder, selection):
             viewer.run()
 
 

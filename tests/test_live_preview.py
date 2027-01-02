@@ -62,7 +62,7 @@ class LivePreviewTests(unittest.TestCase):
         with (
             patch.object(app.config, "WEB_PORT", 0),
             patch.object(HTTPServer, "serve_forever", interact),
-            patch.object(app.live_source, "read_camera") as camera,
+            patch("world_model.sensors.webcam_source.read_camera") as camera,
         ):
             app.main()
             camera.assert_not_called()
@@ -87,7 +87,7 @@ class LivePreviewTests(unittest.TestCase):
                     self.assertEqual(replay["timestamps"]["camera"], expected)
 
         with patch.object(app.config, "RECORDING_INTERVAL_S", 0.25), \
-                patch.object(app.live_source, "read_camera", camera_readings):
+                patch("world_model.sensors.webcam_source.read_camera", camera_readings):
             self.run_preview(check, recordings=2)
 
     def test_recording_stops_drains_and_opens_from_saved_recordings(self):
@@ -113,7 +113,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(frame["timestamps"], {"camera": 500000})
             self.assertEqual((frame["lidar"], frame["radar"]), ([], []))
 
-        with patch("world_model.sensors.live_source.read_camera", camera_readings):
+        with patch("world_model.sensors.webcam_source.read_camera", camera_readings):
             self.run_preview(check, recordings=1)
 
     def wait_for(self, get, condition):
@@ -137,7 +137,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertTrue(last["image"])
             self.assertNotIn("image", get("latest?source=live&since=2"))
 
-        with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(2)):
+        with patch("world_model.sensors.webcam_source.read_camera", lambda: mock_camera_readings(2)):
             self.run_preview(check)
 
     def test_removed_mock_source_is_rejected(self):
@@ -149,7 +149,7 @@ class LivePreviewTests(unittest.TestCase):
                 get("live?source=mock", method="POST")
             self.assertEqual(response.exception.code, 404)
 
-        with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
+        with patch("world_model.sensors.webcam_source.read_camera", mock_camera_readings):
             self.run_preview(check)
 
     def test_model_switch_leaves_live_capture_running(self):
@@ -227,7 +227,7 @@ class LivePreviewTests(unittest.TestCase):
             saved = get("live-recording", method="DELETE")["saved_recording"]
             self.assertEqual(get("viewer?source=replay")["recordings"], [saved])
 
-        with patch("world_model.sensors.live_source.read_camera", camera_readings), \
+        with patch("world_model.sensors.webcam_source.read_camera", camera_readings), \
                 patch("world_model.models.model_selection.load_web_model", side_effect=load):
             self.run_preview(check, recordings=1)
 
@@ -248,7 +248,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertGreaterEqual(result["processing_ms"], 0)
             self.assertGreaterEqual(result["age"], 0)
 
-        with patch("world_model.sensors.live_source.read_camera", mock_camera_readings):
+        with patch("world_model.sensors.webcam_source.read_camera", mock_camera_readings):
             self.run_preview(check, model=model)
 
     def test_idle_live_adapter_is_cancelled_on_shutdown(self):
@@ -267,7 +267,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(result["sequence"], 0)
             self.assertNotIn("image", result)
 
-        with patch("world_model.sensors.live_source.read_camera", idle):
+        with patch("world_model.sensors.webcam_source.read_camera", idle):
             self.run_preview(check)
         self.assertTrue(closed.wait(1))
 
@@ -299,7 +299,7 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(second["sequence"], 1)
             self.assertEqual(opened, [1, 2])
 
-        with patch("world_model.sensors.live_source.read_camera", live_readings):
+        with patch("world_model.sensors.webcam_source.read_camera", live_readings):
             self.run_preview(check)
         self.assertEqual(closed, [1, 2])
 
@@ -314,5 +314,5 @@ class LivePreviewTests(unittest.TestCase):
             self.assertEqual(last["sequence"], 1)
             self.assertEqual(last["error"], "device disconnected")
 
-        with patch("world_model.sensors.live_source.read_camera", disconnected):
+        with patch("world_model.sensors.webcam_source.read_camera", disconnected):
             self.run_preview(check)

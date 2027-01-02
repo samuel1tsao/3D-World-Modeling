@@ -15,11 +15,12 @@ from uuid import uuid4
 import numpy as np
 
 from world_model import Box3D, Scene
-from world_model.adapters import SensorFrame, load_nuscenes_dataset, scene_frame_count
+from world_model.adapters import SensorFrame
 from world_model.models.model_selection import ModelSelection
 from world_model.recording.archive import write_recording_zip
-from world_model.recording.recorder import RECORDING_VERSION, completed_recordings, delete_completed_recording
-from .playback import ViewerPlayback
+from world_model.recording.recorder import delete_completed_recording
+from world_model.sensors.recorded_scene_reader import RecordedScene, RecordedSceneReader
+from .frame_requests import FrameRequests
 from .web_preview import WebPreview
 
 
@@ -28,21 +29,16 @@ def box_edges_xy(boxes: tuple[Box3D, ...]) -> list:
     return [[box.corners_m[[a, b], :2].tolist() for a, b in box.EDGES] for box in boxes]
 
 
-def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: str, start_frame: int, *,
-                 max_range_m: float | None, fps: float, recordings_root: Path | None,
-                 load_nuscenes: Callable | None, live_feed: Callable[[], WebPreview | None] | None,
+def make_handler(preview: WebPreview, requests: FrameRequests, reader: RecordedSceneReader,
+                 scene: str, start_frame: int, *, max_range_m: float | None, fps: float,
+                 live_feed: Callable[[], WebPreview | None] | None,
                  start_live_feed: Callable[[], None] | None, stop_live_feed: Callable[[], None] | None,
                  start_recording: Callable[[], None] | None = None, stop_recording: Callable[[], str] | None = None,
                  is_recording: Callable[[], bool] | None = None,
                  model_selection: ModelSelection | None = None):
     """Live clients sample the latest result. Replay requests a specific frame."""
-    if playback and playback.total_frames and not 0 <= start_frame < playback.total_frames:
-        raise ValueError(f"Invalid start frame {start_frame} for {playback.total_frames} frames")
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError("FPS must be positive and finite")
-    cached_source: tuple[str, ViewerPlayback] | None = None
-    nuscenes_dataset = None
-    cached_scene: ViewerPlayback | None = None
     # Watchfiles supplies this variable even on the first launch.
     reload_id = uuid4().hex if "WATCHFILES_CHANGES" in os.environ else None
 
@@ -62,41 +58,10 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
         def json_response(self, status: int, value: dict) -> None:
             self.respond(status, json.dumps(value).encode("utf-8"), "application/json")
 
-        def replay_source(self, name: str | None) -> ViewerPlayback | None:
-            nonlocal cached_source
-            if recordings_root is None:
-                raise FileNotFoundError("Recording library is unavailable")
-            folders = completed_recordings(recordings_root)
-            if name is None:
-                if not folders:
-                    return None
-                name = folders[0].name
-            folder = next((folder for folder in folders if folder.name == name), None)
-            if folder is None:
-                raise FileNotFoundError("Recording is unavailable")
-            if cached_source is None or cached_source[0] != name:
-                dataset = load_nuscenes_dataset(folder, RECORDING_VERSION)
-                if len(dataset.scene) != 1:
-                    raise ValueError("Expected a single recorded scene")
-                name_in_dataset = dataset.scene[0]["name"]
-                cached_source = (name, ViewerPlayback(dataset, name_in_dataset, scene_frame_count(dataset, name_in_dataset)))
-            return cached_source[1]
-
-        def nuscenes_source(self, name: str | None) -> ViewerPlayback:
-            nonlocal nuscenes_dataset, cached_scene
-            if load_nuscenes is None:
-                raise FileNotFoundError("nuScenes is unavailable")
-            if nuscenes_dataset is None:
-                nuscenes_dataset = load_nuscenes()
-            name = name or scene
-            if cached_scene is None or cached_scene.scene != name:
-                cached_scene = ViewerPlayback(nuscenes_dataset, name, scene_frame_count(nuscenes_dataset, name))
-            return cached_scene
-
-        def playback_source(self, selected_mode: str, query: dict) -> ViewerPlayback | None:
-            if selected_mode == "replay":
-                return self.replay_source(query.get("recording", [None])[0])
-            return self.nuscenes_source(query.get("scene", [None])[0])
+        def selected_scene(self, mode: str, query: dict) -> RecordedScene | None:
+            if mode == "replay":
+                return reader.open_recording(query.get("recording", [None])[0])
+            return reader.open_nuscenes_scene(query.get("scene", [scene])[0])
 
         def host_allowed(self) -> bool:
             # SSH forwarding can use a different port on the browser's machine.
@@ -172,7 +137,6 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                 self.json_response(404, {"error": "Unknown request"})
 
         def do_DELETE(self) -> None:
-            nonlocal cached_source
             request = urlsplit(self.path)
             if request.path == "/api/live":
                 self.change_live_feed(request, stop_live_feed)
@@ -184,19 +148,19 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                 self.json_response(403, {"error": "Recording deletion requires the local viewer"})
                 return
             name = parse_qs(request.query).get("recording", [""])[0]
-            if request.path != "/api/recording" or recordings_root is None:
+            if request.path != "/api/recording":
                 self.json_response(404, {"error": "Recording is unavailable"})
             elif not name or self.headers.get("X-Confirm-Delete") != name:
                 self.json_response(400, {"error": "Confirm the recording name before deleting"})
             else:
                 try:
-                    delete_completed_recording(recordings_root, name)
+                    delete_completed_recording(reader.recordings_root, name)
                 except FileNotFoundError:
                     self.json_response(404, {"error": "Recording is unavailable"})
                 except OSError:
                     self.json_response(500, {"error": "Could not fully remove the recording. Refresh the list."})
                 else:
-                    cached_source = None
+                    reader.forget_recording()
                     self.json_response(200, {"deleted": name})
 
         def do_GET(self) -> None:
@@ -218,12 +182,10 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                 self.json_response(200, model_selection.status())
             elif request.path == "/api/viewer" or (not live and request.path == "/api/replay"):
                 try:
-                    source = self.playback_source(selected_mode, query) if not live else None
-                    recordings = [folder.name for folder in completed_recordings(recordings_root)] if recordings_root else []
-                    selected_path = Path(source.dataset.dataroot).resolve() if source else None
-                    recording = selected_path.name if selected_mode == "replay" and selected_path else None
-                    managed = (selected_path is not None and recordings_root is not None
-                               and selected_path.parent == recordings_root.resolve() and recording in recordings)
+                    source = self.selected_scene(selected_mode, query) if not live else None
+                    recordings = reader.recording_names()
+                    recording = source.recording_name if source else None
+                    managed = recording in recordings
                     use_start = selected_mode == "replay" and not name
                     info = dict(live=live, source=selected_mode, scene=selected_mode if live else scene,
                                 count=0, start=0, fps=fps, recordings=recordings,
@@ -234,20 +196,20 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                                 reload_id=reload_id)
                     if source is not None:
                         first_us, last_us = source.time_bounds_us()
-                        info.update(scene=source.scene, count=source.total_frames, duration_us=last_us - first_us)
+                        info.update(scene=source.name, count=source.total_frames, duration_us=last_us - first_us)
                         if use_start and 0 <= start_frame < source.total_frames:
                             info["start"] = start_frame
                     if selected_mode == "nuscenes":
-                        info["scenes"] = [item["name"] for item in source.dataset.scene]
+                        info["scenes"] = source.scene_names()
                 except (OSError, ValueError, KeyError) as error:
                     self.json_response(404, {"error": str(error)})
                 else:
                     self.json_response(200, info)
             elif request.path == "/api/reload" and reload_id is not None:
                 self.json_response(200, {"id": reload_id})
-            elif request.path == "/recording.zip" and selected_mode == "replay" and recordings_root is not None:
+            elif request.path == "/recording.zip" and selected_mode == "replay":
                 try:
-                    source = self.replay_source(name)
+                    source = reader.open_recording(name)
                 except (OSError, ValueError, KeyError) as error:
                     self.json_response(404, {"error": str(error)})
                 else:
@@ -269,9 +231,9 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     self.json_response(200, status)
                 else:
                     self.send_frame(*snapshot.latest, snapshot.processing_ms, status)
-            elif request.path == "/api/frame" and playback is not None and not live:
+            elif request.path == "/api/frame" and not live:
                 try:
-                    source = self.playback_source(selected_mode, query)
+                    source = self.selected_scene(selected_mode, query)
                     if source is None:
                         raise FileNotFoundError("No saved recordings")
                     first_us, _ = source.time_bounds_us()
@@ -287,7 +249,7 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
                     return
                 try:
                     previous = preview.snapshot().sequence
-                    request_id = playback.request_frame(index, source=source, report_error=preview.fail_request)
+                    request_id = requests.request_frame(source, index, report_error=preview.fail_request)
                     snapshot = preview.wait_for_frame(request_id, previous)
                     display_scene, frame = snapshot.latest
                     self.send_frame(display_scene, frame, snapshot.processing_ms, {
@@ -351,9 +313,8 @@ def make_handler(preview: WebPreview, playback: ViewerPlayback | None, scene: st
 class WebViewer:
     """Serve a recording or the latest completed sensor preview."""
 
-    def __init__(self, playback: ViewerPlayback | None, scene: str, start_frame: int = 0, *,
-                 port: int, max_range_m: float | None, fps: float, recordings_root: Path | None = None,
-                 load_nuscenes: Callable | None = None,
+    def __init__(self, requests: FrameRequests, reader: RecordedSceneReader, scene: str, start_frame: int = 0, *,
+                 port: int, max_range_m: float | None, fps: float,
                  live_feed: Callable[[], WebPreview | None] | None = None,
                  start_live_feed: Callable[[], None] | None = None,
                  stop_live_feed: Callable[[], None] | None = None,
@@ -361,15 +322,14 @@ class WebViewer:
                  stop_recording: Callable[[], str] | None = None,
                  is_recording: Callable[[], bool] | None = None,
                  model_selection: ModelSelection | None = None) -> None:
-        self.playback = playback
+        self.requests = requests
+        self.reader = reader
         self.preview = WebPreview()
         self.scene = scene
         self.start_frame = start_frame
         self.port = port
         self.max_range_m = max_range_m
         self.fps = fps
-        self.recordings_root = recordings_root
-        self.load_nuscenes = load_nuscenes
         self.live_feed = live_feed
         self.start_live_feed = start_live_feed
         self.stop_live_feed = stop_live_feed
@@ -379,8 +339,8 @@ class WebViewer:
         self.model_selection = model_selection
 
     def receive_scene(self, scene: Scene, frame: SensorFrame, processing_ms: float) -> None:
-        request_id = self.playback.request_id_for(frame) if self.playback else None
-        if self.playback and request_id is None:
+        request_id = self.requests.request_id_for(frame)
+        if request_id is None:
             return  # A later replay request already loaded its frame.
         self.preview.update(scene, frame, processing_ms, request_id)
 
@@ -389,10 +349,9 @@ class WebViewer:
 
     def run(self) -> None:
         """Serve browser requests on the calling thread until interrupted."""
-        handler = make_handler(self.preview, self.playback, self.scene, self.start_frame,
+        handler = make_handler(self.preview, self.requests, self.reader, self.scene, self.start_frame,
                                max_range_m=self.max_range_m, fps=self.fps,
-                               recordings_root=self.recordings_root,
-                               load_nuscenes=self.load_nuscenes, live_feed=self.live_feed,
+                               live_feed=self.live_feed,
                                start_live_feed=self.start_live_feed, stop_live_feed=self.stop_live_feed,
                                start_recording=self.start_recording, stop_recording=self.stop_recording,
                                is_recording=self.is_recording, model_selection=self.model_selection)
@@ -403,5 +362,4 @@ class WebViewer:
             except KeyboardInterrupt:
                 pass
             finally:
-                if self.playback:
-                    self.playback.close()
+                self.requests.close()

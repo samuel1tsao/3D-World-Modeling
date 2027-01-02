@@ -132,18 +132,22 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    S[V4L2 camera worker] -->|SensorReading with JPEG bytes| A[assemble_sensor_frames]
+    P[publish_sensor_frames] -. requests frames .-> L[live_sensor_frames]
+    L -. starts camera reads .-> S[V4L2 camera worker]
+    S -->|SensorReading with JPEG bytes| L
+    L -->|First reading and subsequent readings| A[assemble_sensor_frames]
     A -->|Each reading| F[FrameAssembler]
     F -->|Validate and copy mutable arrays| V[validated_snapshot]
     V -->|Valid| M[Match time & calibration<br/>50 ms window]
     V -->|Invalid| X[Report & skip]
-    M -->|All active sensors ready| Out[Yield SensorFrame]
+    M -->|Complete SensorFrame via live_sensor_frames| P
     A -. 100 ms background task .-> E[Expire readings >= 1 s old]
 ```
 
 - [FrameAssembler](world_model/sensors/frame_assembly.py) keeps the latest pending reading per active sensor, validates snapshots before replacing anything, and consumes matched readings on each yielded frame.
-- Live startup ([live_source.py](world_model/sensors/live_source.py)) discovers the Adesso CyberTrack H5 under `/dev/v4l/by-id`. Currently the webcam is the only active live device, so each image completes a frame with empty LiDAR/radar arrays. Intrinsics are estimated for display.
-- [nuScenes](world_model/sensors/nuscenes_source.py) already supplies complete samples. Tests use [simulated readings](tests/sensor_fixtures.py).
+- [live_sensor_frames](world_model/sensors/live_sensor_frame_stream.py) opens the camera stream when the publisher requests its first frame. It uses the first reading to identify the active channel, passes that same reading to the assembler, and closes both streams when capture stops.
+- [webcam_source.py](world_model/sensors/webcam_source.py) finds the Adesso CyberTrack H5 under `/dev/v4l/by-id` and runs USB reads and release on one worker thread. The webcam is the only live sensor, so each image completes a frame with empty LiDAR/radar arrays. Intrinsics are estimated for display.
+- [RecordedScene.read_frames](world_model/sensors/recorded_scene_reader.py) streams complete nuScenes samples in sequence for pipeline runs without the website. Tests use [simulated readings](tests/sensor_fixtures.py).
 
 | Shared coordinate frames (published arrays are read-only) | Example LiDAR point (m) |
 | --- | --- |
@@ -214,21 +218,30 @@ sequenceDiagram
     participant App as run_web_viewer
     participant UI as WebViewer
     participant Browser
-    participant Replay as ViewerPlayback
+    participant Reader as RecordedSceneReader
+    participant Queue as FrameRequests
     participant Capture as run_capture
+    participant Files as RecordedScene
 
-    App->>Capture: Start background worker
-    App->>UI: Run on main thread
-    Browser->>UI: Select frame 12
-    UI->>Replay: Request frame 12
-    Replay->>Capture: Yield SensorFrame 12
-    Capture->>UI: receive_scene(Scene 12, SensorFrame 12, elapsed)
-    UI-->>Browser: Return matching image and scene
-    UI-->>App: Return on server shutdown
-    App->>Capture: Cancel reads & join worker
+    App->>Reader: Configure library and nuScenes paths
+    App->>Capture: Start background pipeline with Queue.sensor_frames()
+    App->>UI: Serve HTTP on the main thread
+    Browser->>UI: Select scene and frame 12
+    UI->>Reader: Open recording or nuScenes scene
+    Reader-->>UI: Selected scene and frame count
+    UI->>Queue: Request frame 12 from that scene
+    Queue->>Files: Read frame 12 on a worker thread
+    Files-->>Queue: SensorFrame
+    Queue-->>Capture: Yield SensorFrame
+    Capture->>UI: Return scene and original frame
+    UI-->>Browser: Send the result matching this request
+    UI->>Queue: Close on server shutdown
+    App->>Capture: Cancel remaining reads and join worker
 ```
 
-- [WebViewer](world_model/viewer/web_viewer.py) serves the website. [ViewerPlayback](world_model/viewer/playback.py) matches each loaded frame to its request so a late result cannot replace a newer one. A finite source or error calls `finish` so the browser shows stream status and the last result.
+- [RecordedSceneReader](world_model/sensors/recorded_scene_reader.py) opens a completed recording or a nuScenes scene on demand. It keeps the last recording and the nuScenes dataset available for later requests. A `RecordedScene` identifies the dataset and scene for one read, even if the user changes sources.
+- [FrameRequests](world_model/viewer/frame_requests.py) keeps one pending selection. A newer selection replaces a pending one. Each request gets its own ID so asking for frame 12 twice cannot return the first result for the second request.
+- [WebViewer](world_model/viewer/web_viewer.py) handles browser controls and waits for the matching result. A failed read reports an error for that request and the pipeline stays available for the next selection.
 - **Timing (monotonic server clock):** *Processing* measures worker dispatch + inference + world building. *Result age at server* measures time since the result reached `WebViewer`. Acquisition, queue wait, transfer, and browser rendering are excluded.
 - **Web live preview:** [WebPreview](world_model/viewer/web_preview.py) keeps only the latest complete pair, polls at `FPS` (default 2 Hz), and skips unchanged frames.
 - In **Live sensors**, select **Record**, then **Stop** to finish the run. The preview briefly reconnects at each transition. The recorder drains its queue before the clip appears under **Saved recordings**.

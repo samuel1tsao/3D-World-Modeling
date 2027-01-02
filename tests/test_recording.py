@@ -21,8 +21,8 @@ from world_model.recording.recorder import (
     RECORDING_VERSION, NuScenesRecorder, create_recording_directory, latest_recording,
 )
 from world_model.recording.webcam_recorder import WebcamRecorder
-from world_model.sensors.nuscenes_source import read_nuscenes_frames
-from world_model.viewer.playback import ViewerPlayback
+from world_model.sensors.live_sensor_frame_stream import live_sensor_frames
+from world_model.sensors.recorded_scene_reader import RecordedScene
 
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes"
@@ -34,9 +34,9 @@ class RecordingFolderTests(unittest.TestCase):
             root = Path(folder)
             runs = []
             for count in (2, 1):
-                with patch("world_model.sensors.live_source.read_camera", lambda: mock_camera_readings(count)):
+                with patch("world_model.sensors.webcam_source.read_camera", lambda: mock_camera_readings(count)):
                     recorder = WebcamRecorder(root)
-                    asyncio.run(run_capture(app.live_sensor_frames(), recorder.write_sensor_frame))
+                    asyncio.run(run_capture(live_sensor_frames(), recorder.write_sensor_frame))
                     recorder.finish()
                 runs.append(latest_recording(root))
 
@@ -91,17 +91,8 @@ class RecordingTests(unittest.TestCase):
             table.write_text(json.dumps([capture for capture in captures if capture["token"] == camera_token]),
                              encoding="utf-8")
 
-            playback = ViewerPlayback(load_nuscenes_dataset(output, RECORDING_VERSION), scene, 1)
-
-            async def load_frame():
-                playback.request_frame(0)
-                frames = playback.sensor_frames()
-                try:
-                    return await anext(frames)
-                finally:
-                    await frames.aclose()
-
-            actual = asyncio.run(load_frame())
+            recorded_scene = RecordedScene(load_nuscenes_dataset(output, RECORDING_VERSION), scene)
+            actual = asyncio.run(recorded_scene.read_frame(0))
             self.assertEqual(actual.frame_id, expected.frame_id)
             self.assertEqual(actual.reference_timestamp_us, expected.reference_timestamp_us)
             self.assertEqual(actual.capture_timestamps_us, {"camera": expected.capture_timestamps_us["camera"]})
@@ -121,7 +112,7 @@ class RecordingTests(unittest.TestCase):
         ):
             def record():
                 recorder = NuScenesRecorder(source_dataset=source, source_scene=scene, recording_root=Path(folder))
-                frames = read_nuscenes_frames(source, scene, 2)
+                frames = RecordedScene(source, scene).read_frames(count=2)
                 asyncio.run(run_capture(frames, recorder.write_sensor_frame))
                 recorder.finish()
                 return latest_recording(Path(folder))
@@ -158,7 +149,7 @@ class RecordingTests(unittest.TestCase):
             output = Path(folder) / "recording"
             recorder = NuScenesRecorder(output, source_dataset=source, source_scene=scene)
             scenes = []
-            frames = read_nuscenes_frames(source, scene, count=3)
+            frames = RecordedScene(source, scene).read_frames(count=3)
             asyncio.run(run_capture(frames, recorder.write_sensor_frame, scenes.append))
             recorder.finish()
 

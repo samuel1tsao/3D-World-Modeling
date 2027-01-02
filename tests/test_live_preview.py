@@ -90,6 +90,44 @@ class LivePreviewTests(unittest.TestCase):
                 patch("world_model.sensors.webcam_source.read_camera", camera_readings):
             self.run_preview(check, recordings=2)
 
+    def test_failed_recording_finish_returns_to_preview_without_publishing(self):
+        def check(get):
+            self.wait_for(get, lambda frame: frame.get("image"))
+            get("live-recording", method="POST")
+            self.wait_for(get, lambda frame: frame.get("image") and frame["recording_active"])
+            with patch("world_model.recording.webcam_recorder.WebcamRecorder.finish", side_effect=OSError("disk full")):
+                with self.assertRaises(HTTPError) as failure:
+                    get("live-recording", method="DELETE")
+            self.assertEqual(failure.exception.code, 500)
+            self.wait_for(get, lambda frame: frame.get("image") and not frame["recording_active"])
+            self.assertEqual(get("viewer?source=replay")["recordings"], [])
+
+        with patch("world_model.sensors.webcam_source.read_camera", lambda: mock_camera_readings(None)):
+            self.run_preview(check, recordings=1)  # The incomplete folder stays out of the library.
+
+    def test_shutdown_during_recording_releases_camera_without_restarting_preview(self):
+        events = []
+
+        async def camera_readings():
+            events.append("open")
+            try:
+                async for reading in mock_camera_readings(None):
+                    yield reading
+            finally:
+                events.append("close")
+
+        def check(get):
+            self.wait_for(get, lambda frame: frame.get("image"))
+            get("live-recording", method="POST")
+            self.wait_for(get, lambda frame: frame.get("image") and frame["recording_active"])
+            # Return while recording so the application has to shut down the active pipeline.
+
+        with patch("world_model.sensors.webcam_source.read_camera", camera_readings), \
+                patch("world_model.recording.webcam_recorder.WebcamRecorder.finish") as finish:
+            self.run_preview(check, recordings=1)
+        finish.assert_not_called()
+        self.assertEqual(events, ["open", "close", "open", "close"])
+
     def test_recording_stops_drains_and_opens_from_saved_recordings(self):
         async def camera_readings():
             async for reading in mock_camera_readings(2):

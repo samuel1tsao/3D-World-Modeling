@@ -88,8 +88,12 @@ flowchart TB
     Config[config.py] -. startup defaults .-> Main[main]
     Main -. configures .-> Session[run_web_viewer]
     Session -. starts website .-> V[WebViewer]
-    V -. user selects source .-> N & L
-    Session -. opens .-> Worker[start_frame_pipeline_in_thread]
+    Session -. creates .-> Live[LiveCaptureSession]
+    V -. selects a stored frame .-> N
+    V -. preview and recording controls .-> Live
+    Session -. starts stored frame pipeline .-> Worker[start_frame_pipeline_in_thread]
+    Live -. starts live pipeline on demand .-> Worker
+    Live -. opens .-> L
     Worker -. runs on a dedicated thread .-> C[run_capture]
     C -. starts background tasks .-> P & R & M
 
@@ -111,7 +115,11 @@ flowchart TB
     W -->|Scene + SensorFrame| V
 ```
 
-[start_frame_pipeline_in_thread](world_model/pipeline/frame_pipeline.py) starts a dedicated thread for each active pipeline. When recording stops, it waits for queued writes to finish before the website publishes the recording.
+[run_web_viewer](world_model/__main__.py) creates the model selection, stored frame requests and [LiveCaptureSession](world_model/live_capture_session.py). The website handles controls on the main thread. Each active pipeline runs on its own [background thread](world_model/pipeline/frame_pipeline.py).
+
+- **Live sensors** opens the camera on demand. The session owns one live pipeline at a time, sharing the configured model selection and world builder with the stored frame pipeline.
+- **Record** reserves a recording folder, closes preview and reopens the camera with a recorder attached. **Stop** drains accepted frames, publishes a successful run and restarts preview. A failed recording stays out of the library.
+- **Application shutdown** joins the pipeline threads before closing the model loader. Shutting down during capture releases the camera without publishing an unfinished recording. Use **Stop** before quitting to save the run.
 
 [run_capture](world_model/pipeline/frame_pipeline.py) subscribes active consumers before starting the [publisher](world_model/pipeline/publisher.py). Each consumer runs as an asyncio task; [ModelConsumer](world_model/models/consumer.py) runs inference and [WorldBuilder](world_model/world/builder.py) sequentially on a worker thread, while the [recorder](world_model/recording/consumer.py) writes on its own worker call. When a finite source ends, the bus closes and capture waits for active queues to drain.
 
